@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ARTIST ROSTER — tocomocco</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:ital,wght@0,300;0,400;0,500;1,300&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --black: #000;
+  --off:   #080808;
+  --g1:    #0d0d0d;
+  --g2:    #141414;
+  --g3:    #1e1e1e;
+  --g4:    #2a2a2a;
+  --w:     #ffffff;
+  --w70:   rgba(255,255,255,.70);
+  --w40:   rgba(255,255,255,.40);
+  --w20:   rgba(255,255,255,.20);
+  --w08:   rgba(255,255,255,.08);
+  --r:     #e10707;
+  --rm:    #eb5959;
+  --rl:    #f5acac;
+  --rbg:   rgba(225,7,7,.08);
+  --rbrd:  rgba(225,7,7,.22);
+}
+*, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
+html { scroll-behavior:smooth; }
+body {
+  background: var(--black);
+  color: var(--w);
+  font-family: 'DM Sans', sans-serif;
+  font-weight: 300;
+  overflow-x: hidden;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body { cursor: none; }
+  #cur {
+    position:fixed; z-index:9999; pointer-events:none;
+    width:10px; height:10px; border-radius:50%; background:var(--r);
+    transform:translate(-50%,-50%);
+    transition: width .18s, height .18s, background .18s;
+    mix-blend-mode: difference;
+  }
+  #cur.xl { width:44px; height:44px; background:var(--w); }
+}
+
+nav {
+  position:fixed; inset:0 0 auto 0; z-index:100;
+  height:60px; padding:0 48px;
+  display:flex; align-items:center; justify-content:space-between;
+  background:rgba(0,0,0,.92); border-bottom:1px solid var(--g3); backdrop-filter:blur(14px);
+}
+.nav-logo { display:flex; align-items:center; gap:10px; text-decoration:none; color:var(--w); }
+.nav-logo svg { width:26px; height:26px; fill:var(--r); }
+.nav-logo span { font-family:'Bebas Neue',sans-serif; font-size:19px; letter-spacing:2px; }
+.nav-links { display:flex; align-items:center; gap:28px; }
+.nav-link {
+  font-family:'DM Mono',monospace; font-size:11px; letter-spacing:2px;
+  color:var(--w40); text-decoration:none; text-transform:uppercase; transition:color .2s;
+}
+.nav-link:hover, .nav-link.active { color:var(--w); }
+
+.roster-header {
+  padding:140px 48px 48px 80px;
+  border-bottom:1px solid var(--g3);
+  position:relative; overflow:hidden;
+}
+.roster-ghost {
+  position:absolute; right:-20px; top:60px;
+  font-family:'Bebas Neue',sans-serif;
+  font-size:clamp(120px,20vw,280px);
+  line-height:1; letter-spacing:-4px;
+  color:rgba(225,7,7,0.025);
+  pointer-events:none; user-select:none;
+  white-space:nowrap;
+}
+.rh-eyebrow {
+  font-family:'DM Mono',monospace; font-size:10px;
+  letter-spacing:4px; text-transform:uppercase;
+  color:var(--r); margin-bottom:16px;
+}
+.rh-title {
+  font-family:'Bebas Neue',sans-serif;
+  font-size:clamp(52px,8vw,110px);
+  line-height:.9; letter-spacing:-1px;
+  margin-bottom:32px;
+}
+.filter-row {
+  display:flex; gap:12px; flex-wrap:wrap; align-items:center;
+}
+.filter-btn {
+  padding:8px 18px; border:1px solid var(--g3); background:var(--g1);
+  font-family:'DM Mono',monospace; font-size:10px; letter-spacing:2px;
+  text-transform:uppercase; color:var(--w40); cursor:pointer; transition:all .2s;
+}
+.filter-btn:hover { border-color:var(--rbrd); color:var(--w); }
+.filter-btn.active { background:var(--rbg); border-color:var(--rbrd); color:var(--rm); }
+
+.roster-section { padding:64px 48px 96px 80px; }
+.roster-grid {
+  display:grid; grid-template-columns:repeat(3,1fr);
+  gap:24px;
+}
+.artist-card {
+  background:var(--g1); border:1px solid var(--g3);
+  display:flex; flex-direction:column;
+  transition:border-color .3s, transform .3s;
+  position:relative; overflow:hidden;
+}
+.artist-card:hover { border-color:var(--rbrd); transform:translateY(-4px); }
+
+.ac-cover {
+  width:100%; aspect-ratio:4/3; background:var(--g2);
+  position:relative; display:flex; align-items:center; justify-content:center;
+  cursor:pointer; overflow:hidden;
+}
+.ac-cover-art {
+  position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+  font-family:'Bebas Neue',sans-serif; font-size:48px; letter-spacing:4px; color:var(--w20);
+  background: linear-gradient(135deg, var(--g2), var(--g3));
+}
+.ac-overlay {
+  position:absolute; inset:0; background:rgba(0,0,0,.6);
+  display:flex; align-items:center; justify-content:center; gap:12px;
+  opacity:0; transition:opacity .2s;
+}
+.artist-card:hover .ac-overlay { opacity:1; }
+.ac-btn {
+  font-family:'DM Mono',monospace; font-size:10px; letter-spacing:1.5px;
+  text-transform:uppercase; color:var(--w); background:transparent;
+  border:1px solid var(--w40); padding:10px 18px; cursor:pointer;
+  transition:all .2s; text-decoration:none;
+}
+.ac-btn:hover { border-color:var(--r); color:var(--r); background:var(--rbg); }
+.ac-btn.primary { background:var(--r); border-color:var(--r); }
+.ac-btn.primary:hover { background:var(--rm); color:var(--w); }
+
+.ac-body { padding:24px; display:flex; flex-direction:column; gap:8px; flex:1; }
+.ac-meta {
+  display:flex; justify-content:space-between; align-items:center;
+  font-family:'DM Mono',monospace; font-size:10px; color:var(--w40); letter-spacing:1px;
+}
+.ac-name { font-size:20px; font-weight:400; color:var(--w); margin-top:2px; font-family:'Bebas Neue',sans-serif; letter-spacing:1px; }
+.ac-genre { font-family:'DM Mono',monospace; font-size:11px; color:var(--rm); letter-spacing:1.5px; text-transform:uppercase; }
+.ac-bio { font-size:13px; color:var(--w70); line-height:1.5; margin-top:6px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+
+.ac-footer {
+  padding:16px 24px; border-top:1px solid var(--g3);
+  display:flex; justify-content:space-between; align-items:center;
+  margin-top:auto;
+}
+.ac-stats {
+  font-family:'DM Mono',monospace; font-size:10px; letter-spacing:1px; color:var(--w40);
+}
+.ac-action {
+  font-family:'DM Mono',monospace; font-size:10px; letter-spacing:1.5px;
+  text-transform:uppercase; color:var(--w); background:transparent;
+  border:1px solid var(--g4); padding:6px 14px; cursor:pointer;
+  transition:all .2s; text-decoration:none; display:inline-block;
+}
+.ac-action:hover { border-color:var(--r); color:var(--r); background:var(--rbg); }
+
+#toast {
+  position: fixed; bottom: 32px; right: 48px; z-index: 300;
+  background: var(--g3); border: 1px solid var(--rbrd); color: var(--w);
+  padding: 12px 20px; font-family: 'DM Mono', monospace; font-size: 11px;
+  letter-spacing: 1px; transform: translateY(20px); opacity: 0;
+  transition: all .3s ease; pointer-events: none;
+}
+#toast.show { transform: translateY(0); opacity: 1; }
+
+.modal-backdrop {
+  position:fixed; inset:0; z-index:400; background:rgba(0,0,0,.85); backdrop-filter:blur(8px);
+  display:flex; align-items:center; justify-content:center; opacity:0; pointer-events:none; transition:opacity .3s;
+}
+.modal-backdrop.open { opacity:1; pointer-events:auto; }
+.modal-box {
+  background:var(--g1); border:1px solid var(--rbrd); width:90%; max-width:540px;
+  padding:40px; position:relative; transform:translateY(20px); transition:transform .3s;
+}
+.modal-backdrop.open .modal-box { transform:translateY(0); }
+.modal-close {
+  position:absolute; top:20px; right:20px; background:transparent; border:none; color:var(--w40);
+  font-size:20px; cursor:pointer; font-family:'DM Mono',monospace;
+}
+.modal-close:hover { color:var(--w); }
+.modal-title { font-family:'Bebas Neue',sans-serif; font-size:32px; letter-spacing:1px; margin-bottom:8px; }
+.modal-sub { font-family:'DM Mono',monospace; font-size:11px; color:var(--rm); letter-spacing:1px; text-transform:uppercase; margin-bottom:24px; }
+.modal-desc { font-size:14px; color:var(--w70); line-height:1.6; margin-bottom:24px; }
+.modal-form { display:flex; flex-direction:column; gap:16px; }
+.form-input {
+  background:var(--g2); border:1px solid var(--g3); padding:12px 16px; color:var(--w);
+  font-family:'DM Sans',sans-serif; font-size:13px; outline:none; transition:border-color .2s;
+}
+.form-input:focus { border-color:var(--r); }
+textarea.form-input { resize:vertical; min-height:100px; }
+.form-submit {
+  background:var(--r); color:var(--w); border:none; padding:14px;
+  font-family:'DM Mono',monospace; font-size:11px; letter-spacing:2px; text-transform:uppercase;
+  cursor:pointer; transition:background .2s; margin-top:8px;
+}
+.form-submit:hover { background:var(--rm); }
+
+footer {
+  border-top:1px solid var(--g3);
+  padding:40px 48px 40px 80px;
+  display:flex; align-items:center; justify-content:space-between;
+  flex-wrap:wrap; gap:20px;
+}
+.ft-logo { display:flex; align-items:center; gap:10px; text-decoration:none; }
+.ft-logo svg { width:24px; height:24px; fill:var(--w40); }
+.ft-logo span { font-family:'Bebas Neue',sans-serif; font-size:16px; letter-spacing:2px; color:var(--w40); }
+.ft-copy { font-family:'DM Mono',monospace; font-size:10px; color:#333; letter-spacing:1px; }
+
+@media(max-width: 900px) {
+  nav, .roster-header, .roster-section, footer { padding-left: 24px; padding-right: 24px; }
+  .roster-grid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+
+<div id="cur"></div>
+<div id="toast">Action completed successfully</div>
+
+<nav>
+  <a class="nav-logo" href="#">
+    <svg viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 4.5l7.5 13.5h-15L12 6.5z"/></svg>
+    <span>tocomocco</span>
+  </a>
+  <div class="nav-links">
+    <a class="nav-link" href="#" onclick="showToast('Redirecting to Catalog Feed...'); return false;">Catalog Feed</a>
+    <a class="nav-link active" href="#">Artists</a>
+    <a class="nav-link" href="#" onclick="showToast('Opening archive vault...'); return false;">Vault</a>
+  </div>
+</nav>
+
+<header class="roster-header">
+  <div class="roster-ghost">ROSTER</div>
+  <p class="rh-eyebrow">// Resident artists & producers</p>
+  <h1 class="rh-title">ARTIST DIRECTORY</h1>
+  <div class="filter-row">
+    <button class="filter-btn active" onclick="filterArtists('all', this)">All Residents</button>
+    <button class="filter-btn" onclick="filterArtists('Minimal', this)">Minimal / Micro</button>
+    <button class="filter-btn" onclick="filterArtists('Deep Tech', this)">Deep Tech</button>
+    <button class="filter-btn" onclick="filterArtists('Dub Techno', this)">Dub Techno</button>
+    <button class="filter-btn" onclick="filterArtists('Modular', this)</button>
+  </div>
+</header>
+
+<section class="roster-section">
+  <div class="roster-grid" id="rosterGrid">
+    
+    <!-- Artist 1 -->
+    <div class="artist-card" data-genre="Minimal">
+      <div class="ac-cover" onclick="openBio('Marcus Vex', 'Minimal / Microhouse', 'Berlin-based producer and live act known for hypnotic sub-bass grooves and organic modular textures.')">
+        <div class="ac-cover-art">MV</div>
+        <div class="ac-overlay">
+          <button class="ac-btn" onclick="openBio('Marcus Vex', 'Minimal / Microhouse', 'Berlin-based producer and live act known for hypnotic sub-bass grooves and organic modular textures.'); event.stopPropagation();">Bio</button>
+          <button class="ac-btn primary" onclick="openBooking('Marcus Vex'); event.stopPropagation();">Book</button>
+        </div>
+      </div>
+      <div class="ac-body">
+        <div class="ac-meta"><span>RESIDENT 01</span><span>BERLIN</span></div>
+        <h3 class="ac-name">Marcus Vex</h3>
+        <p class="ac-genre">Minimal / Microhouse</p>
+        <p class="ac-bio">Berlin-based producer and live act known for hypnotic sub-bass grooves and organic modular textures.</p>
+      </div>
+      <div class="ac-footer">
+        <span class="ac-stats">14 RELEASES</span>
+        <a class="ac-action" href="#" onclick="openBooking('Marcus Vex'); return false;">Inquire</a>
+      </div>
+    </div>
+
+    <!-- Artist 2 -->
+    <div class="artist-card" data-genre="Deep Tech">
+      <div class="ac-cover" onclick="openBio('Kaelen Voss', 'Deep Tech', 'Pioneering heavy driving rhythms with cavernous atmospheric soundscapes across underground dancefloors worldwide.')">
+        <div class="ac-cover-art">KV</div>
+        <div class="ac-overlay">
+          <button class="ac-btn" onclick="openBio('Kaelen Voss', 'Deep Tech', 'Pioneering heavy driving rhythms with cavernous atmospheric soundscapes across underground dancefloors worldwide.'); event.stopPropagation();">Bio</button>
+          <button class="ac-btn primary" onclick="openBooking('Kaelen Voss'); event.stopPropagation();">Book</button>
+        </div>
+      </div>
+      <div class="ac-body">
+        <div class="ac-meta"><span>RESIDENT 02</span><span>LONDON</span></div>
+        <h3 class="ac-name">Kaelen Voss</h3>
+        <p class="ac-genre">Deep Tech</p>
+        <p class="ac-bio">Pioneering heavy driving rhythms with cavernous atmospheric soundscapes across underground dancefloors worldwide.</p>
+      </div>
+      <div class="ac-footer">
+        <span class="ac-stats">09 RELEASES</span>
+        <a class="ac-action" href="#" onclick="openBooking('Kaelen Voss'); return false;">Inquire</a>
+      </div>
+    </div>
+
+    <!-- Artist 3 -->
+    <div class="artist-card" data-genre="Dub Techno">
+      <div class="ac-cover" onclick="openBio('Elena Frost', 'Dub Techno', 'Deep tape delays and glacial chord progressions designed for late-night warehouse sessions and immersive listening.')">
+        <div class="ac-cover-art">EF</div>
+        <div class="ac-overlay">
+          <button class="ac-btn" onclick="openBio('Elena Frost', 'Dub Techno', 'Deep tape delays and glacial chord progressions designed for late-night warehouse sessions and immersive listening.'); event.stopPropagation();">Bio</button>
+          <button class="ac-btn primary" onclick="openBooking('Elena Frost'); event.stopPropagation();">Book</button>
+        </div>
+      </div>
+      <div class="ac-body">
+        <div class="ac-meta"><span>RESIDENT 03</span><span>REYKJAVIK</span></div>
+        <h3 class="ac-name">Elena Frost</h3>
+        <p class="ac-genre">Dub Techno</p>
+        <p class="ac-bio">Deep tape delays and glacial chord progressions designed for late-night warehouse sessions and immersive listening.</p>
+      </div>
+      <div class="ac-footer">
+        <span class="ac-stats">11 RELEASES</span>
+        <a class="ac-action" href="#" onclick="openBooking('Elena Frost'); return false;">Inquire</a>
+      </div>
+    </div>
+
+    <!-- Artist 4 -->
+    <div class="artist-card" data-genre="Modular">
+      <div class="ac-cover" onclick="openBio('Modular Pulse', 'Modular Live', 'Improvisational hardware live-sets crafted entirely on analog Eurorack systems without pre-rendered sequencing.')">
+        <div class="ac-cover-art">MP</div>
+        <div class="ac-overlay">
+          <button class="ac-btn" onclick="openBio('Modular Pulse', 'Modular Live', 'Improvisational hardware live-sets crafted entirely on analog Eurorack systems without pre-rendered sequencing.'); event.stopPropagation();">Bio</button>
+          <button class="ac-btn primary" onclick="openBooking('Modular Pulse'); event.stopPropagation();">Book</button>
+        </div>
+      </div>
+      <div class="ac-body">
+        <div class="ac-meta"><span>RESIDENT 04</span><span>TOKYO</span></div>
+        <h3 class="ac-name">Modular Pulse</h3>
+        <p class="ac-genre">Modular Live</p>
+        <p class="ac-bio">Improvisational hardware live-sets crafted entirely on analog Eurorack systems without pre-rendered sequencing.</p>
+      </div>
+      <div class="ac-footer">
+        <span class="ac-stats">06 RELEASES</span>
+        <a class="ac-action" href="#" onclick="openBooking('Modular Pulse'); return false;">Inquire</a>
+      </div>
+    </div>
+
+    <!-- Artist 5 -->
+    <div class="artist-card" data-genre="Minimal">
+      <div class="ac-cover" onclick="openBio('Nocow', 'Minimal / Ambient', 'Merging broken beat rhythms with warm melancholic pads and obscure field recordings from Siberia.')">
+        <div class="ac-cover-art">NC</div>
+        <div class="ac-overlay">
+          <button class="ac-btn" onclick="openBio('Nocow', 'Minimal / Ambient', 'Merging broken beat rhythms with warm melancholic pads and obscure field recordings from Siberia.'); event.stopPropagation();">Bio</button>
+          <button class="ac-btn primary" onclick="openBooking('Nocow'); event.stopPropagation();">Book</button>
+        </div>
+      </div>
+      <div class="ac-body">
+        <div class="ac-meta"><span>RESIDENT 05</span><span>TBILISI</span></div>
+        <h3 class="ac-name">Nocow</h3>
+        <p class="ac-genre">Minimal / Ambient</p>
+        <p class="ac-bio">Merging broken beat rhythms with warm melancholic pads and obscure field recordings from Siberia.</p>
+      </div>
+      <div class="ac-footer">
+        <span class="ac-stats">18 RELEASES</span>
+        <a class="ac-action" href="#" onclick="openBooking('Nocow'); return false;">Inquire</a>
+      </div>
+    </div>
+
+    <!-- Artist 6 -->
+    <div class="artist-card" data-genre="Deep Tech">
+      <div class="ac-cover" onclick="openBio('Svarog', 'Deep Tech / House', 'Raw analogue house grooves paired with intricate percussion work and hypnotic basslines.')">
+        <div class="ac-cover-art">SV</div>
+        <div class="ac-overlay">
+          <button class="ac-btn" onclick="openBio('Svarog', 'Deep Tech / House', 'Raw analogue house grooves paired with intricate percussion work and hypnotic basslines.'); event.stopPropagation();">Bio</button>
+          <button class="ac-btn primary" onclick="openBooking('Svarog'); event.stopPropagation();">Book</button>
+        </div>
+      </div>
+      <div class="ac-body">
+        <div class="ac-meta"><span>RESIDENT 06</span><span>AMSTERDAM</span></div>
+        <h3 class="ac-name">Svarog</h3>
+        <p class="ac-genre">Deep Tech / House</p>
+        <p class="ac-bio">Raw analogue house grooves paired with intricate percussion work and hypnotic basslines.</p>
+      </div>
+      <div class="ac-footer">
+        <span class="ac-stats">12 RELEASES</span>
+        <a class="ac-action" href="#" onclick="openBooking('Svarog'); return false;">Inquire</a>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<div class="modal-backdrop" id="modalBackdrop" onclick="closeModal(event)">
+  <div class="modal-box" onclick="event.stopPropagation()">
+    <button class="modal-close" onclick="closeModal()">×</button>
+    <div class="modal-title" id="modalTitle">Artist Booking</div>
+    <div class="modal-sub" id="modalSub">Direct management inquiry</div>
+    <div class="modal-desc" id="modalDesc">Fill out the brief below to request artist availability for club shows, festival lineups, or remix commissions.</div>
+    <form class="modal-form" onsubmit="submitBooking(event)">
+      <input type="text" class="form-input" placeholder="Promoter / Organizer Name" required>
+      <input type="email" class="form-input" placeholder="Contact Email Address" required>
+      <input type="text" class="form-input" placeholder="Event / Venue / City" required>
+      <textarea class="form-input" placeholder="Event Details, Date, Proposed Budget..." required></textarea>
+      <button type="submit" class="form-submit">Submit Inquiry</button>
+    </form>
+  </div>
+</div>
+
+<footer>
+  <a class="ft-logo" href="#">
+    <svg viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 4.5l7.5 13.5h-15L12 6.5z"/></svg>
+    <span>tocomocco platform</span>
+  </a>
+  <div class="ft-copy">© 2026 tocomocco. All rights reserved.</div>
+</footer>
+
+<script>
+/* Custom Cursor Initialization */
+const cur = document.getElementById('cur');
+if (cur) {
+  window.addEventListener('mousemove', e => {
+    cur.style.left = e.clientX + 'px';
+    cur.style.top = e.clientY + 'px';
+  });
+  document.querySelectorAll('a, button, .ac-cover, .filter-btn').forEach(el => {
+    el.addEventListener('mouseenter', () => cur.classList.add('xl'));
+    el.addEventListener('mouseleave', () => cur.classList.remove('xl'));
+  });
+}
+
+/* Filtering logic */
+function filterArtists(genre, btn) {
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+
+  document.querySelectorAll('.artist-card').forEach(card => {
+    const cardGenre = card.getAttribute('data-genre');
+    if (genre === 'all' || cardGenre.includes(genre)) {
+      card.style.display = 'flex';
+    } else {
+      card.style.display = 'none';
+    }
+  });
+}
+
+/* Modal Management */
+const modalBackdrop = document.getElementById('modalBackdrop');
+const modalTitle = document.getElementById('modalTitle');
+const modalSub = document.getElementById('modalSub');
+const modalDesc = document.getElementById('modalDesc');
+
+function openBooking(artistName) {
+  modalTitle.textContent = "BOOKING: " + artistName.toUpperCase();
+  modalSub.textContent = "Direct management inquiry";
+  modalDesc.textContent = "Submit your offer and date details for " + artistName + ". Our booking agent will reply within 24 hours.";
+  modalBackdrop.classList.add('open');
+}
+
+function openBio(artistName, genre, bioText) {
+  modalTitle.textContent = artistName.toUpperCase();
+  modalSub.textContent = genre;
+  modalDesc.textContent = bioText;
+  modalBackdrop.classList.add('open');
+}
+
+function closeModal(e) {
+  if (!e || e.target === modalBackdrop || e.target.classList.contains('modal-close')) {
+    modalBackdrop.classList.remove('open');
+  }
+}
+
+function submitBooking(e) {
+  e.preventDefault();
+  modalBackdrop.classList.remove('open');
+  showToast('Inquiry dispatched successfully. We will be in touch.');
+}
+
+/* Toast Notification */
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => {
+    t.classList.remove('show');
+  }, 2800);
+}
+</script>
+</body>
+</html>

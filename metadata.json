@@ -1,0 +1,6 @@
+{
+  "name": "Google Flow Music Studio",
+  "description": "An immersive AI-powered electronic music streaming, DJ mix, and playlist curation studio inspired by Google Flow Music.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CATALOG FEED — tocomocco</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:ital,wght@0,300;0,400;0,500;1,300&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --black: #000;
+  --off:   #080808;
+  --g1:    #0d0d0d;
+  --g2:    #141414;
+  --g3:    #1e1e1e;
+  --g4:    #2a2a2a;
+  --w:     #ffffff;
+  --w70:   rgba(255,255,255,.70);
+  --w40:   rgba(255,255,255,.40);
+  --w20:   rgba(255,255,255,.20);
+  --w08:   rgba(255,255,255,.08);
+  --r:     #e10707;
+  --rm:    #eb5959;
+  --rl:    #f5acac;
+  --rbg:   rgba(225,7,7,.08);
+  --rbrd:  rgba(225,7,7,.22);
+}
+*, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
+html { scroll-behavior:smooth; }
+body {
+  background: var(--black);
+  color: var(--w);
+  font-family: 'DM Sans', sans-serif;
+  font-weight: 300;
+  overflow-x: hidden;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body { cursor: none; }
+  #cur {
+    position:fixed; z-index:9999; pointer-events:none;
+    width:10px; height:10px; border-radius:50%; background:var(--r);
+    transform:translate(-50%,-50%);
+    transition: width .18s, height .18s, background .18s;
+    mix-blend-mode: difference;
+  }
+  #cur.xl { width:44px; height:44px; background:var(--w); }
+}
+
+nav {
+  position:fixed; inset:0 0 auto 0; z-index:100;
+  height:60px; padding:0 48px;
+  display:flex; align-items:center; justify-content:space-between;
+  background:rgba(0,0,0,.92); border-bottom:1px solid var(--g3); backdrop-filter:blur(14px);
+}
+.nav-logo { display:flex; align-items:center; gap:10px; text-decoration:none; color:var(--w); }
+.nav-logo svg { width:26px; height:26px; fill:var(--r); }
+.nav-logo span { font-family:'Bebas Neue',sans-serif; font-size:19px; letter-spacing:2px; }
+.nav-links { display:flex; align-items:center; gap:28px; }
+.nav-link {
+  font-family:'DM Mono',monospace; font-size:11px; letter-spacing:2px;
+  color:var(--w40); text-decoration:none; text-transform:uppercase; transition:color .2s;
+}
+.nav-link:hover, .nav-link.active { color:var(--w); }
+
+.catalog-header {
+  padding:140px 48px 48px 80px;
+  border-bottom:1px solid var(--g3);
+  position:relative; overflow:hidden;
+}
+.catalog-ghost {
+  position:absolute; right:-20px; top:60px;
+  font-family:'Bebas Neue',sans-serif;
+  font-size:clamp(120px,20vw,280px);
+  line-height:1; letter-spacing:-4px;
+  color:rgba(225,7,7,0.025);
+  pointer-events:none; user-select:none;
+  white-space:nowrap;
+}
+.ch-eyebrow {
+  font-family:'DM Mono',monospace; font-size:10px;
+  letter-spacing:4px; text-transform:uppercase;
+  color:var(--r); margin-bottom:16px;
+}
+.ch-title {
+  font-family:'Bebas Neue',sans-serif;
+  font-size:clamp(52px,8vw,110px);
+  line-height:.9; letter-spacing:-1px;
+  margin-bottom:32px;
+}
+.filter-row {
+  display:flex; gap:12px; flex-wrap:wrap; align-items:center;
+}
+.filter-btn {
+  padding:8px 18px; border:1px solid var(--g3); background:var(--g1);
+  font-family:'DM Mono',monospace; font-size:10px; letter-spacing:2px;
+  text-transform:uppercase; color:var(--w40); cursor:pointer; transition:all .2s;
+}
+.filter-btn:hover { border-color:var(--rbrd); color:var(--w); }
+.filter-btn.active { background:var(--rbg); border-color:var(--rbrd); color:var(--rm); }
+
+.feed-section { padding:64px 48px 96px 80px; }
+.feed-grid {
+  display:grid; grid-template-columns:repeat(3,1fr);
+  gap:24px;
+}
+.feed-card {
+  background:var(--g1); border:1px solid var(--g3);
+  display:flex; flex-direction:column;
+  transition:border-color .3s, transform .3s;
+  position:relative; overflow:hidden;
+}
+.feed-card:hover { border-color:var(--rbrd); transform:translateY(-4px); }
+
+.fc-cover {
+  width:100%; aspect-ratio:1; background:var(--g2);
+  position:relative; display:flex; align-items:center; justify-content:center;
+  cursor:pointer; overflow:hidden;
+}
+.fc-cover-art {
+  position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+  font-family:'Bebas Neue',sans-serif; font-size:42px; letter-spacing:4px; color:var(--w20);
+}
+.fc-overlay {
+  position:absolute; inset:0; background:rgba(0,0,0,.5);
+  display:flex; align-items:center; justify-content:center;
+  opacity:0; transition:opacity .2s;
+}
+.feed-card:hover .fc-overlay { opacity:1; }
+.fc-play-btn {
+  width:56px; height:56px; border-radius:50%; background:var(--r);
+  color:var(--w); display:flex; align-items:center; justify-content:center;
+  font-size:18px; border:none; cursor:pointer; transform:scale(.9);
+  transition:transform .2s;
+}
+.fc-play-btn:hover { transform:scale(1); }
+
+.fc-body { padding:24px; display:flex; flex-direction:column; gap:8px; flex:1; }
+.fc-meta {
+  display:flex; justify-content:space-between; align-items:center;
+  font-family:'DM Mono',monospace; font-size:10px; color:var(--w40); letter-spacing:1px;
+}
+.fc-title { font-size:18px; font-weight:400; color:var(--w); margin-top:4px; }
+.fc-artist { font-family:'DM Mono',monospace; font-size:12px; color:var(--rm); letter-spacing:1px; text-transform:uppercase; }
+
+.fc-footer {
+  padding:16px 24px; border-top:1px solid var(--g3);
+  display:flex; justify-content:space-between; align-items:center;
+  margin-top:auto;
+}
+.fc-tag {
+  font-family:'DM Mono',monospace; font-size:9px; letter-spacing:1.5px;
+  text-transform:uppercase; color:var(--w40);
+}
+.fc-action {
+  font-family:'DM Mono',monospace; font-size:10px; letter-spacing:1.5px;
+  text-transform:uppercase; color:var(--w); background:transparent;
+  border:1px solid var(--g4); padding:6px 14px; cursor:pointer;
+  transition:all .2s; text-decoration:none; display:inline-block;
+}
+.fc-action:hover { border-color:var(--r); color:var(--r); background:var(--rbg); }
+
+.player {
+  position:fixed; bottom:0; left:0; right:0; z-index:200;
+  height:76px; padding:0 48px;
+  background:rgba(0,0,0,.96); backdrop-filter:blur(20px);
+  border-top:1px solid var(--g3);
+  display:grid; grid-template-columns:280px 1fr 160px;
+  align-items:center; gap:32px;
+  transform:translateY(100%); transition:transform .3s cubic-bezier(.4,0,.2,1);
+}
+.player.up { transform:translateY(0); }
+.p-info { min-width:0; }
+.p-name { font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.p-sub  { font-family:'DM Mono',monospace; font-size:10px; color:var(--w40); margin-top:3px; }
+
+.p-center { display:flex; flex-direction:column; align-items:center; gap:10px; }
+.p-btns { display:flex; align-items:center; gap:18px; }
+.pb {
+  background:transparent; border:none; color:var(--w40);
+  font-size:16px; transition:color .2s; cursor:pointer;
+}
+.pb:hover { color:var(--w); }
+.pb.main {
+  width:38px; height:38px; border-radius:50%;
+  border:1px solid var(--g4); font-size:14px; display:flex; align-items:center; justify-content:center;
+  transition:all .2s;
+}
+.pb.main:hover { border-color:var(--r); color:var(--r); }
+.pb.main.on { background:var(--r); border-color:var(--r); color:var(--w); }
+
+.p-progress { display:flex; align-items:center; gap:10px; width:100%; }
+.p-time { font-family:'DM Mono',monospace; font-size:10px; color:#444; width:32px; flex-shrink:0; }
+.p-time.r { text-align:right; }
+.p-track { flex:1; height:2px; background:var(--g3); border-radius:1px; position:relative; cursor:pointer; }
+.p-fill { height:100%; background:var(--r); border-radius:1px; width:0%; }
+
+.p-vol { display:flex; align-items:center; gap:10px; }
+.p-vol-icon { font-size:13px; color:var(--w40); }
+input[type=range].vol {
+  -webkit-appearance:none; appearance:none; width:80px; height:2px; background:var(--g3); border-radius:1px; outline:none; cursor:pointer;
+}
+input[type=range].vol::-webkit-slider-thumb {
+  -webkit-appearance:none; width:10px; height:10px; border-radius:50%; background:var(--w);
+}
+
+#toast {
+  position: fixed; bottom: 96px; right: 48px; z-index: 300;
+  background: var(--g3); border: 1px solid var(--rbrd); color: var(--w);
+  padding: 12px 20px; font-family: 'DM Mono', monospace; font-size: 11px;
+  letter-spacing: 1px; transform: translateY(20px); opacity: 0;
+  transition: all .3s ease; pointer-events: none;
+}
+#toast.show { transform: translateY(0); opacity: 1; }
+
+footer {
+  border-top:1px solid var(--g3);
+  padding:40px 48px 40px 80px;
+  display:flex; align-items:center; justify-content:space-between;
+  flex-wrap:wrap; gap:20px;
+}
+.ft-logo { display:flex; align-items:center; gap:10px; text-decoration:none; }
+.ft-logo svg { width:24px; height:24px; fill:var(--w40); }
+.ft-logo span { font-family:'Bebas Neue',sans-serif; font-size:16px; letter-spacing:2px; color:var(--w40); }
+.ft-copy { font-family:'DM Mono',monospace; font-size:10px; color:#333; letter-spacing:1px; }
+
+@media(max-width: 900px) {
+  nav, .catalog-header, .feed-section, footer { padding-left: 24px; padding-right: 24px; }
+  .feed-grid { grid-template-columns: 1fr; }
+  .player { padding: 0 20px; grid-template-columns: 1fr auto; }
+  .p-center { display: none; }
+}
+</style>
+</head>
+<body>
+
+<div id="cur"></div>
+<div id="toast">Catalog notification</div>
+
+<nav>
+  <a class="nav-logo" href="#">
+    <svg viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 4.5l7.5 13.5h-15L12 6.5z"/></svg>
+    <span>tocomocco</span>
+  </a>
+  <div class="nav-links">
+    <a class="nav-link active" href="#">Catalog Feed</a>
+    <a class="nav-link" href="#" onclick="showToast('Loading artist directory...'); return false;">Artists</a>
+    <a class="nav-link" href="#" onclick="showToast('Opening archive vault...'); return false;">Vault</a>
+  </div>
+</nav>
+
+<header class="catalog-header">
+  <div class="catalog-ghost">FEED</div>
+  <p class="ch-eyebrow">// Global release feed</p>
+  <h1 class="ch-title">EXPLORE CATALOG</h1>
+  <div class="filter-row">
+    <button class="filter-btn active" onclick="filterTracks('all', this)">All Releases</button>
+    <button class="filter-btn" onclick="filterTracks('Minimal', this)">Minimal</button>
+    <button class="filter-btn" onclick="filterTracks('Deep Tech', this)">Deep Tech</button>
+    <button class="filter-btn" onclick="filterTracks('House', this)">House</button>
+    <button class="filter-btn" onclick="filterTracks('Dub Techno', this)">Dub Techno</button>
+  </div>
+</header>
+
+<section class="feed-section">
+  <div class="feed-grid" id="feedGrid">
+    <!-- Card 1 -->
+    <div class="feed-card" data-genre="Minimal">
+      <div class="fc-cover" onclick="playFeedTrack(0)">
+        <div class="fc-cover-art">MV-01</div>
+        <div class="fc-overlay">
+          <button class="fc-play-btn">▶</button>
+        </div>
+      </div>
+      <div class="fc-body">
+        <div class="fc-meta"><span>RELEASE 01</span><span>126 BPM</span></div>
+        <h3 class="fc-title">Pulso Bajo La Piel</h3>
+        <p class="fc-artist">Marcus Vex</p>
+      </div>
+      <div class="fc-footer">
+        <span class="fc-tag">Minimal</span>
+        <a class="fc-action" href="#" onclick="downloadItem('Pulso Bajo La Piel'); return false;">Download</a>
+      </div>
+    </div>
+
+    <!-- Card 2 -->
+    <div class="feed-card" data-genre="Deep Tech">
+      <div class="fc-cover" onclick="playFeedTrack(1)">
+        <div class="fc-cover-art">KV-04</div>
+        <div class="fc-overlay">
+          <button class="fc-play-btn">▶</button>
+        </div>
+      </div>
+      <div class="fc-body">
+        <div class="fc-meta"><span>RELEASE 02</span><span>124 BPM</span></div>
+        <h3 class="fc-title">Subterranean Echo</h3>
+        <p class="fc-artist">Kaelen Voss</p>
+      </div>
+      <div class="fc-footer">
+        <span class="fc-tag">Deep Tech</span>
+        <a class="fc-action" href="#" onclick="downloadItem('Subterranean Echo'); return false;">Download</a>
+      </div>
+    </div>
+
+    <!-- Card 3 -->
+    <div class="feed-card" data-genre="House">
+      <div class="fc-cover" onclick="playFeedTrack(2)">
+        <div class="fc-cover-art">SV-09</div>
+        <div class="fc-overlay">
+          <button class="fc-play-btn">▶</button>
+        </div>
+      </div>
+      <div class="fc-body">
+        <div class="fc-meta"><span>RELEASE 03</span><span>128 BPM</span></div>
+        <h3 class="fc-title">Aethelgard Sequence</h3>
+        <p class="fc-artist">Svarog</p>
+      </div>
+      <div class="fc-footer">
+        <span class="fc-tag">House</span>
+        <a class="fc-action" href="#" onclick="downloadItem('Aethelgard Sequence'); return false;">Download</a>
+      </div>
+    </div>
+
+    <!-- Card 4 -->
+    <div class="feed-card" data-genre="Dub Techno">
+      <div class="fc-cover" onclick="playFeedTrack(3)">
+        <div class="fc-cover-art">EF-12</div>
+        <div class="fc-overlay">
+          <button class="fc-play-btn">▶</button>
+        </div>
+      </div>
+      <div class="fc-body">
+        <div class="fc-meta"><span>RELEASE 04</span><span>118 BPM</span></div>
+        <h3 class="fc-title">Glacial Resonance</h3>
+        <p class="fc-artist">Elena Frost</p>
+      </div>
+      <div class="fc-footer">
+        <span class="fc-tag">Dub Techno</span>
+        <a class="fc-action" href="#" onclick="downloadItem('Glacial Resonance'); return false;">Download</a>
+      </div>
+    </div>
+
+    <!-- Card 5 -->
+    <div class="feed-card" data-genre="Minimal">
+      <div class="fc-cover" onclick="playFeedTrack(4)">
+        <div class="fc-cover-art">NC-02</div>
+        <div class="fc-overlay">
+          <button class="fc-play-btn">▶</button>
+        </div>
+      </div>
+      <div class="fc-body">
+        <div class="fc-meta"><span>RELEASE 05</span><span>125 BPM</span></div>
+        <h3 class="fc-title">Siberian Drift</h3>
+        <p class="fc-artist">Nocow</p>
+      </div>
+      <div class="fc-footer">
+        <span class="fc-tag">Minimal</span>
+        <a class="fc-action" href="#" onclick="downloadItem('Siberian Drift'); return false;">Download</a>
+      </div>
+    </div>
+
+    <!-- Card 6 -->
+    <div class="feed-card" data-genre="Deep Tech">
+      <div class="fc-cover" onclick="playFeedTrack(5)">
+        <div class="fc-cover-art">MP-07</div>
+        <div class="fc-overlay">
+          <button class="fc-play-btn">▶</button>
+        </div>
+      </div>
+      <div class="fc-body">
+        <div class="fc-meta"><span>RELEASE 06</span><span>127 BPM</span></div>
+        <h3 class="fc-title">Modular Patch 09</h3>
+        <p class="fc-artist">Modular Pulse</p>
+      </div>
+      <div class="fc-footer">
+        <span class="fc-tag">Deep Tech</span>
+        <a class="fc-action" href="#" onclick="downloadItem('Modular Patch 09'); return false;">Download</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="player" id="playerBar">
+  <div class="p-info">
+    <div class="p-name" id="playerName">Pulso Bajo La Piel</div>
+    <div class="p-sub" id="playerSub">Marcus Vex · Minimal</div>
+  </div>
+  <div class="p-center">
+    <div class="p-btns">
+      <button class="pb" onclick="skipTrack(-1)">⏮</button>
+      <button class="pb main" id="playMainBtn" onclick="togglePlayCurrent()">▶</button>
+      <button class="pb" onclick="skipTrack(1)">⏭</button>
+    </div>
+    <div class="p-progress">
+      <span class="p-time" id="currentTime">0:00</span>
+      <div class="p-track" id="progressTrack" onclick="seekTrack(event)">
+        <div class="p-fill" id="progressFill"></div>
+      </div>
+      <span class="p-time r" id="totalTime">1:30</span>
+    </div>
+  </div>
+  <div class="p-vol">
+    <span class="p-vol-icon">🔊</span>
+    <input type="range" class="vol" min="0" max="1" step="0.05" value="0.8">
+  </div>
+</div>
+
+<footer>
+  <a class="ft-logo" href="#">
+    <svg viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 4.5l7.5 13.5h-15L12 6.5z"/></svg>
+    <span>tocomocco platform</span>
+  </a>
+  <div class="ft-copy">© 2026 tocomocco. All rights reserved.</div>
+</footer>
+
+<script>
+const cur = document.getElementById('cur');
+if (cur) {
+  window.addEventListener('mousemove', e => {
+    cur.style.left = e.clientX + 'px';
+    cur.style.top = e.clientY + 'px';
+  });
+  document.querySelectorAll('a, button, .fc-cover, .filter-btn').forEach(el => {
+    el.addEventListener('mouseenter', () => cur.classList.add('xl'));
+    el.addEventListener('mouseleave', () => cur.classList.remove('xl'));
+  });
+}
+
+const feedTracks = [
+  { title: "Pulso Bajo La Piel", artist: "Marcus Vex", genre: "Minimal", duration: 90 },
+  { title: "Subterranean Echo", artist: "Kaelen Voss", genre: "Deep Tech", duration: 84 },
+  { title: "Aethelgard Sequence", artist: "Svarog", genre: "House", duration: 102 },
+  { title: "Glacial Resonance", artist: "Elena Frost", genre: "Dub Techno", duration: 110 },
+  { title: "Siberian Drift", artist: "Nocow", genre: "Minimal", duration: 95 },
+  { title: "Modular Patch 09", artist: "Modular Pulse", genre: "Deep Tech", duration: 88 }
+];
+
+let currentIdx = 0;
+let isPlaying = false;
+let progressTimer = null;
+let currentTimeSec = 0;
+
+const playerBar = document.getElementById('playerBar');
+const playMainBtn = document.getElementById('playMainBtn');
+const playerName = document.getElementById('playerName');
+const playerSub = document.getElementById('playerSub');
+const currentTimeEl = document.getElementById('currentTime');
+const totalTimeEl = document.getElementById('totalTime');
+const progressFill = document.getElementById('progressFill');
+
+function formatTime(sec) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+function updatePlayerUI() {
+  playerName.textContent = feedTracks[currentIdx].title;
+  playerSub.textContent = feedTracks[currentIdx].artist + " · " + feedTracks[currentIdx].genre;
+  totalTimeEl.textContent = formatTime(feedTracks[currentIdx].duration);
+
+  if (isPlaying) {
+    playMainBtn.textContent = '⏸';
+    playMainBtn.classList.add('on');
+    playerBar.classList.add('up');
+  } else {
+    playMainBtn.textContent = '▶';
+    playMainBtn.classList.remove('on');
+  }
+}
+
+function playFeedTrack(idx) {
+  currentIdx = idx;
+  currentTimeSec = 0;
+  playTrack();
+}
+
+function togglePlayCurrent() {
+  if (isPlaying) {
+    pauseTrack();
+  } else {
+    playTrack();
+  }
+}
+
+function playTrack() {
+  isPlaying = true;
+  if (!progressTimer) {
+    progressTimer = setInterval(() => {
+      currentTimeSec += 1;
+      if (currentTimeSec > feedTracks[currentIdx].duration) {
+        skipTrack(1);
+        return;
+      }
+      currentTimeEl.textContent = formatTime(currentTimeSec);
+      const pct = (currentTimeSec / feedTracks[currentIdx].duration) * 100;
+      progressFill.style.width = pct + '%';
+    }, 1000);
+  }
+  updatePlayerUI();
+}
+
+function pauseTrack() {
+  isPlaying = false;
+  clearInterval(progressTimer);
+  progressTimer = null;
+  updatePlayerUI();
+}
+
+function skipTrack(dir) {
+  currentTimeSec = 0;
+  currentIdx = (currentIdx + dir + feedTracks.length) % feedTracks.length;
+  playTrack();
+}
+
+function seekTrack(e) {
+  const trackEl = document.getElementById('progressTrack');
+  const rect = trackEl.getBoundingClientRect();
+  const pos = (e.clientX - rect.left) / rect.width;
+  currentTimeSec = pos * feedTracks[currentIdx].duration;
+  currentTimeEl.textContent = formatTime(currentTimeSec);
+  progressFill.style.width = (pos * 100) + '%';
+}
+
+function filterTracks(genre, btn) {
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+
+  document.querySelectorAll('.feed-card').forEach(card => {
+    if (genre === 'all' || card.getAttribute('data-genre') === genre) {
+      card.style.display = 'flex';
+    } else {
+      card.style.display = 'none';
+    }
+  });
+}
+
+function downloadItem(title) {
+  showToast('Preparing secure master download: ' + title);
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => {
+    t.classList.remove('show');
+  }, 2800);
+}
+</script>
+</body>
+</html>

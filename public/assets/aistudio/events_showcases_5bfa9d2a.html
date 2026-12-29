@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EVENTS & SHOWCASES — tocomocco</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:ital,wght@0,300;0,400;0,500;1,300&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --black: #000;
+  --off:   #080808;
+  --g1:    #0d0d0d;
+  --g2:    #141414;
+  --g3:    #1e1e1e;
+  --g4:    #2a2a2a;
+  --w:     #ffffff;
+  --w70:   rgba(255,255,255,.70);
+  --w40:   rgba(255,255,255,.40);
+  --w20:   rgba(255,255,255,.20);
+  --w08:   rgba(255,255,255,.08);
+  --r:     #e10707;
+  --rm:    #eb5959;
+  --rl:    #f5acac;
+  --rbg:   rgba(225,7,7,.08);
+  --rbrd:  rgba(225,7,7,.22);
+}
+*, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
+html { scroll-behavior:smooth; }
+body {
+  background: var(--black);
+  color: var(--w);
+  font-family: 'DM Sans', sans-serif;
+  font-weight: 300;
+  overflow-x: hidden;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body { cursor: none; }
+  #cur {
+    position:fixed; z-index:9999; pointer-events:none;
+    width:10px; height:10px; border-radius:50%; background:var(--r);
+    transform:translate(-50%,-50%);
+    transition: width .18s, height .18s, background .18s;
+    mix-blend-mode: difference;
+  }
+  #cur.xl { width:44px; height:44px; background:var(--w); }
+}
+
+nav {
+  position:fixed; inset:0 0 auto 0; z-index:100;
+  height:60px; padding:0 48px;
+  display:flex; align-items:center; justify-content:space-between;
+  background:rgba(0,0,0,.92); border-bottom:1px solid var(--g3); backdrop-filter:blur(14px);
+}
+.nav-logo { display:flex; align-items:center; gap:10px; text-decoration:none; color:var(--w); }
+.nav-logo svg { width:26px; height:26px; fill:var(--r); }
+.nav-logo span { font-family:'Bebas Neue',sans-serif; font-size:19px; letter-spacing:2px; }
+.nav-links { display:flex; align-items:center; gap:28px; }
+.nav-link {
+  font-family:'DM Mono',monospace; font-size:11px; letter-spacing:2px;
+  color:var(--w40); text-decoration:none; text-transform:uppercase; transition:color .2s;
+}
+.nav-link:hover, .nav-link.active { color:var(--w); }
+
+.events-header {
+  padding:140px 48px 48px 80px;
+  border-bottom:1px solid var(--g3);
+  position:relative; overflow:hidden;
+}
+.events-ghost {
+  position:absolute; right:-20px; top:60px;
+  font-family:'Bebas Neue',sans-serif;
+  font-size:clamp(120px,20vw,280px);
+  line-height:1; letter-spacing:-4px;
+  color:rgba(225,7,7,0.025);
+  pointer-events:none; user-select:none;
+  white-space:nowrap;
+}
+.eh-eyebrow {
+  font-family:'DM Mono',monospace; font-size:10px;
+  letter-spacing:4px; text-transform:uppercase;
+  color:var(--r); margin-bottom:16px;
+}
+.eh-title {
+  font-family:'Bebas Neue',sans-serif;
+  font-size:clamp(52px,8vw,110px);
+  line-height:.9; letter-spacing:-1px;
+  margin-bottom:32px;
+}
+.filter-row {
+  display:flex; gap:12px; flex-wrap:wrap; align-items:center;
+}
+.filter-btn {
+  padding:8px 18px; border:1px solid var(--g3); background:var(--g1);
+  font-family:'DM Mono',monospace; font-size:10px; letter-spacing:2px;
+  text-transform:uppercase; color:var(--w40); cursor:pointer; transition:all .2s;
+}
+.filter-btn:hover { border-color:var(--rbrd); color:var(--w); }
+.filter-btn.active { background:var(--rbg); border-color:var(--rbrd); color:var(--rm); }
+
+.events-section { padding:64px 48px 96px 80px; }
+.events-list {
+  display:flex; flex-direction:column; gap:16px; max-width:1300px;
+}
+.event-row {
+  background:var(--g1); border:1px solid var(--g3);
+  display:grid; grid-template-columns: 140px 1fr 200px 180px;
+  align-items:center; padding:24px 32px; gap:24px;
+  transition:all .3s ease; position:relative; overflow:hidden;
+  text-decoration:none; color:var(--w);
+}
+.event-row:hover { border-color:var(--rbrd); background:var(--g2); transform:translateX(6px); }
+.event-row::before {
+  content:''; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--r);
+  opacity:0; transition:opacity .2s;
+}
+.event-row:hover::before { opacity:1; }
+
+.er-date { display:flex; flex-direction:column; gap:2px; }
+.er-day { font-family:'Bebas Neue',sans-serif; font-size:32px; letter-spacing:1px; color:var(--w); line-height:1; }
+.er-month { font-family:'DM Mono',monospace; font-size:11px; letter-spacing:2px; color:var(--rm); text-transform:uppercase; }
+
+.er-info { display:flex; flex-direction:column; gap:6px; }
+.er-artists { font-family:'Bebas Neue',sans-serif; font-size:24px; letter-spacing:1px; color:var(--w); }
+.er-meta-line { display:flex; gap:16px; font-family:'DM Mono',monospace; font-size:11px; color:var(--w40); letter-spacing:1px; }
+
+.er-venue { display:flex; flex-direction:column; gap:4px; }
+.er-vname { font-family:'DM Sans',sans-serif; font-weight:500; font-size:14px; color:var(--w70); }
+.er-vcity { font-family:'DM Mono',monospace; font-size:11px; color:var(--w40); letter-spacing:1px; text-transform:uppercase; }
+
+.er-action-wrap { display:flex; justify-content:flex-end; }
+.er-btn {
+  font-family:'DM Mono',monospace; font-size:11px; letter-spacing:2px;
+  text-transform:uppercase; color:var(--w); background:var(--r);
+  border:none; padding:12px 24px; cursor:pointer;
+  transition:background .2s, transform .2s; text-decoration:none; display:inline-block;
+  text-align:center;
+}
+.er-btn:hover { background:var(--rm); }
+.er-btn.soldout { background:var(--g3); color:var(--w40); cursor:not-allowed; }
+
+#toast {
+  position: fixed; bottom: 32px; right: 48px; z-index: 300;
+  background: var(--g3); border: 1px solid var(--rbrd); color: var(--w);
+  padding: 12px 20px; font-family: 'DM Mono', monospace; font-size: 11px;
+  letter-spacing: 1px; transform: translateY(20px); opacity: 0;
+  transition: all .3s ease; pointer-events: none;
+}
+#toast.show { transform: translateY(0); opacity: 1; }
+
+.modal-backdrop {
+  position:fixed; inset:0; z-index:400; background:rgba(0,0,0,.85); backdrop-filter:blur(8px);
+  display:flex; align-items:center; justify-content:center; opacity:0; pointer-events:none; transition:opacity .3s;
+}
+.modal-backdrop.open { opacity:1; pointer-events:auto; }
+.modal-box {
+  background:var(--g1); border:1px solid var(--rbrd); width:90%; max-width:540px;
+  padding:40px; position:relative; transform:translateY(20px); transition:transform .3s;
+}
+.modal-backdrop.open .modal-box { transform:translateY(0); }
+.modal-close {
+  position:absolute; top:20px; right:20px; background:transparent; border:none; color:var(--w40);
+  font-size:20px; cursor:pointer; font-family:'DM Mono',monospace;
+}
+.modal-close:hover { color:var(--w); }
+.modal-title { font-family:'Bebas Neue',sans-serif; font-size:32px; letter-spacing:1px; margin-bottom:8px; }
+.modal-sub { font-family:'DM Mono',monospace; font-size:11px; color:var(--rm); letter-spacing:1px; text-transform:uppercase; margin-bottom:24px; }
+.modal-desc { font-size:14px; color:var(--w70); line-height:1.6; margin-bottom:24px; }
+.modal-form { display:flex; flex-direction:column; gap:16px; }
+.form-input {
+  background:var(--g2); border:1px solid var(--g3); padding:12px 16px; color:var(--w);
+  font-family:'DM Sans',sans-serif; font-size:13px; outline:none; transition:border-color .2s;
+}
+.form-input:focus { border-color:var(--r); }
+.form-submit {
+  background:var(--r); color:var(--w); border:none; padding:14px;
+  font-family:'DM Mono',monospace; font-size:11px; letter-spacing:2px; text-transform:uppercase;
+  cursor:pointer; transition:background .2s; margin-top:8px;
+}
+.form-submit:hover { background:var(--rm); }
+
+footer {
+  border-top:1px solid var(--g3);
+  padding:40px 48px 40px 80px;
+  display:flex; align-items:center; justify-content:space-between;
+  flex-wrap:wrap; gap:20px;
+}
+.ft-logo { display:flex; align-items:center; gap:10px; text-decoration:none; }
+.ft-logo svg { width:24px; height:24px; fill:var(--w40); }
+.ft-logo span { font-family:'Bebas Neue',sans-serif; font-size:16px; letter-spacing:2px; color:var(--w40); }
+.ft-copy { font-family:'DM Mono',monospace; font-size:10px; color:#333; letter-spacing:1px; }
+
+@media(max-width: 900px) {
+  nav, .events-header, .events-section, footer { padding-left: 24px; padding-right: 24px; }
+  .event-row { grid-template-columns: 1fr; gap:16px; }
+  .er-action-wrap { justify-content:flex-start; }
+}
+</style>
+</head>
+<body>
+
+<div id="cur"></div>
+<div id="toast">Action completed successfully</div>
+
+<nav>
+  <a class="nav-logo" href="#">
+    <svg viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 4.5l7.5 13.5h-15L12 6.5z"/></svg>
+    <span>tocomocco</span>
+  </a>
+  <div class="nav-links">
+    <a class="nav-link" href="#" onclick="showToast('Redirecting to Catalog Feed...'); return false;">Catalog</a>
+    <a class="nav-link" href="#" onclick="showToast('Redirecting to Artists Directory...'); return false;">Artists</a>
+    <a class="nav-link active" href="#">Events</a>
+  </div>
+</nav>
+
+<header class="events-header">
+  <div class="events-ghost">TOUR</div>
+  <p class="eh-eyebrow">// Live showcases & club nights</p>
+  <h1 class="eh-title">EVENT SCHEDULE</h1>
+  <div class="filter-row">
+    <button class="filter-btn active" onclick="filterEvents('all', this)">All Dates</button>
+    <button class="filter-btn" onclick="filterEvents('Berlin', this)">Berlin</button>
+    <button class="filter-btn" onclick="filterEvents('London', this)">London</button>
+    <button class="filter-btn" onclick="filterEvents('Tokyo', this)">Tokyo</button>
+    <button class="filter-btn" onclick="filterEvents('Festival', this)">Festivals</button>
+  </div>
+</header>
+
+<section class="events-section">
+  <div class="events-list" id="eventsList">
+    
+    <!-- Event 1 -->
+    <div class="event-row" data-location="Berlin">
+      <div class="er-date">
+        <span class="er-day">14 APR</span>
+        <span class="er-month">2026</span>
+      </div>
+      <div class="er-info">
+        <h3 class="er-artists">Marcus Vex &middot; Elena Frost (Live)</h3>
+        <div class="er-meta-line"><span>CLUB NIGHT</span><span>00:00 &mdash; 10:00</span></div>
+      </div>
+      <div class="er-venue">
+        <span class="er-vname">Tresor / Globus</span>
+        <span class="er-vcity">Berlin, Germany</span>
+      </div>
+      <div class="er-action-wrap">
+        <button class="er-btn" onclick="openTickets('Tresor Showcase Berlin', '14 APR 2026')">Tickets</button>
+      </div>
+    </div>
+
+    <!-- Event 2 -->
+    <div class="event-row" data-location="London">
+      <div class="er-date">
+        <span class="er-day">28 APR</span>
+        <span class="er-month">2026</span>
+      </div>
+      <div class="er-info">
+        <h3 class="er-artists">Kaelen Voss &middot; Svarog</h3>
+        <div class="er-meta-line"><span>WAREHOUSE SESSION</span><span>22:00 &mdash; 06:00</span></div>
+      </div>
+      <div class="er-venue">
+        <span class="er-vname">Printworks Space B</span>
+        <span class="er-vcity">London, UK</span>
+      </div>
+      <div class="er-action-wrap">
+        <button class="er-btn" onclick="openTickets('Printworks Underground London', '28 APR 2026')">Tickets</button>
+      </div>
+    </div>
+
+    <!-- Event 3 -->
+    <div class="event-row" data-location="Tokyo">
+      <div class="er-date">
+        <span class="er-day">12 MAY</span>
+        <span class="er-month">2026</span>
+      </div>
+      <div class="er-info">
+        <h3 class="er-artists">Modular Pulse (All Night Long)</h3>
+        <div class="er-meta-line"><span>LIVE HARDWARE</span><span>23:00 &mdash; 08:00</span></div>
+      </div>
+      <div class="er-venue">
+        <span class="er-vname">Vent Tokyo</span>
+        <span class="er-vcity">Tokyo, Japan</span>
+      </div>
+      <div class="er-action-wrap">
+        <button class="er-btn" onclick="openTickets('Vent Showcase Tokyo', '12 MAY 2026')">Tickets</button>
+      </div>
+    </div>
+
+    <!-- Event 4 -->
+    <div class="event-row" data-location="Festival">
+      <div class="er-date">
+        <span class="er-day">04 JUN</span>
+        <span class="er-month">2026</span>
+      </div>
+      <div class="er-info">
+        <h3 class="er-artists">Tocomocco Showcase Stage</h3>
+        <div class="er-meta-line"><span>SUMMER FESTIVAL</span><span>OPEN AIR</span></div>
+      </div>
+      <div class="er-venue">
+        <span class="er-vname">Moyagi Park Amphitheatre</span>
+        <span class="er-vcity">Tbilisi, Georgia</span>
+      </div>
+      <div class="er-action-wrap">
+        <button class="er-btn" onclick="openTickets('Moyagi Festival Stage', '04 JUN 2026')">Tickets</button>
+      </div>
+    </div>
+
+    <!-- Event 5 -->
+    <div class="event-row" data-location="Berlin">
+      <div class="er-date">
+        <span class="er-day">19 JUN</span>
+        <span class="er-month">2026</span>
+      </div>
+      <div class="er-info">
+        <h3 class="er-artists">Nocow &middot; Marcus Vex</h3>
+        <div class="er-meta-line"><span>ROOFTOP SESSION</span><span>16:00 &mdash; 02:00</span></div>
+      </div>
+      <div class="er-venue">
+        <span class="er-vname">Klunkerkranich</span>
+        <span class="er-vcity">Berlin, Germany</span>
+      </div>
+      <div class="er-action-wrap">
+        <button class="er-btn soldout">Sold Out</button>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<div class="modal-backdrop" id="modalBackdrop" onclick="closeModal(event)">
+  <div class="modal-box" onclick="event.stopPropagation()">
+    <button class="modal-close" onclick="closeModal()">×</button>
+    <div class="modal-title" id="modalTitle">Advance Guestlist</div>
+    <div class="modal-sub" id="modalSub">Tocomocco Event Access</div>
+    <div class="modal-desc" id="modalDesc">Secure your ticket reservation or advance entry guestlist spot. Confirmation will be emailed instantly.</div>
+    <form class="modal-form" onsubmit="submitTickets(event)">
+      <input type="text" class="form-input" placeholder="Full Name" required>
+      <input type="email" class="form-input" placeholder="Email Address for Ticket Barcode" required>
+      <input type="number" class="form-input" placeholder="Number of Tickets (Max 4)" min="1" max="4" value="1" required>
+      <button type="submit" class="form-submit">Confirm Reservation</button>
+    </form>
+  </div>
+</div>
+
+<footer>
+  <a class="ft-logo" href="#">
+    <svg viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 4.5l7.5 13.5h-15L12 6.5z"/></svg>
+    <span>tocomocco platform</span>
+  </a>
+  <div class="ft-copy">© 2026 tocomocco. All rights reserved.</div>
+</footer>
+
+<script>
+/* Custom Cursor Initialization */
+const cur = document.getElementById('cur');
+if (cur) {
+  window.addEventListener('mousemove', e => {
+    cur.style.left = e.clientX + 'px';
+    cur.style.top = e.clientY + 'px';
+  });
+  document.querySelectorAll('a, button, .event-row, .filter-btn').forEach(el => {
+    el.addEventListener('mouseenter', () => cur.classList.add('xl'));
+    el.addEventListener('mouseleave', () => cur.classList.remove('xl'));
+  });
+}
+
+/* Filtering logic */
+function filterEvents(category, btn) {
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+
+  document.querySelectorAll('.event-row').forEach(row => {
+    const loc = row.getAttribute('data-location');
+    const artistsText = row.querySelector('.er-artists').textContent;
+    if (category === 'all' || loc.includes(category) || (category === 'Festival' && artistsText.includes('Festival'))) {
+      row.style.display = 'grid';
+    } else {
+      row.style.display = 'none';
+    }
+  });
+}
+
+/* Modal Management */
+const modalBackdrop = document.getElementById('modalBackdrop');
+const modalTitle = document.getElementById('modalTitle');
+const modalSub = document.getElementById('modalSub');
+const modalDesc = document.getElementById('modalDesc');
+
+function openTickets(eventName, dateStr) {
+  modalTitle.textContent = "TICKETS: " + eventName.toUpperCase();
+  modalSub.textContent = "DATE: " + dateStr;
+  modalDesc.textContent = "Fill out your details to secure guestlist entry and priority digital ticket delivery for " + eventName + ".";
+  modalBackdrop.classList.add('open');
+}
+
+function closeModal(e) {
+  if (!e || e.target === modalBackdrop || e.target.classList.contains('modal-close')) {
+    modalBackdrop.classList.remove('open');
+  }
+}
+
+function submitTickets(e) {
+  e.preventDefault();
+  modalBackdrop.classList.remove('open');
+  showToast('Reservation confirmed! Check your email for ticket barcodes.');
+}
+
+/* Toast Notification */
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => {
+    t.classList.remove('show');
+  }, 2800);
+}
+</script>
+</body>
+</html>
+```
+eof
+
+I have successfully generated the **Events & Showcases** page in the code editor. It features a complete tour schedule, venue filter tabs, interactive ticket reservation modals, custom cursor styling, and instant confirmation toast notifications! Let me know if you would like to explore another section or add further enhancements.

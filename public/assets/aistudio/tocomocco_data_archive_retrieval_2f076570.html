@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tocomocco // Archive</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Rajdhani:wght@300;500;700&display=swap" rel="stylesheet">
+    <style>
+        body { background: #080808; color: #888; font-family: 'Space Mono', monospace; }
+        .glitch-border { border: 1px solid rgba(0, 255, 200, 0.2); }
+        .scanline { position: fixed; top: 0; left: 0; width: 100%; height: 2px; background: rgba(0, 255, 200, 0.1); animation: scan 4s linear infinite; }
+        @keyframes scan { 0% { transform: translateY(-100vh); } 100% { transform: translateY(100vh); } }
+        .data-node:hover { background: rgba(0, 255, 200, 0.05); color: #00ffc8; cursor: pointer; }
+    </style>
+</head>
+<body class="p-6 md:p-12">
+    <div class="scanline"></div>
+    
+    <header class="mb-12">
+        <h1 class="text-4xl font-bold tracking-tighter text-[#00ffc8]">ARCHIVE_RETRIEVAL_V.09</h1>
+        <p class="text-sm mt-2 opacity-50 uppercase tracking-widest">Sector access: <span id="sector-id">0x4F-ALPHA</span></p>
+    </header>
+
+    <main class="grid grid-cols-1 lg:grid-cols-4 gap-8">
+        <aside class="col-span-1 space-y-4">
+            <div class="glitch-border p-4">
+                <h2 class="text-[#00ffc8] mb-4 text-xs font-bold">DIRECTORY_ROOT</h2>
+                <ul class="space-y-2 text-sm">
+                    <li class="data-node p-2 rounded">/UNRELEASED_AUDIO</li>
+                    <li class="data-node p-2 rounded">/VISUAL_ASSETS</li>
+                    <li class="data-node p-2 rounded">/SYSTEM_LOGS</li>
+                    <li class="data-node p-2 rounded">/ENCRYPTED_MEMOS</li>
+                </ul>
+            </div>
+            <div class="glitch-border p-4">
+                <h2 class="text-[#00ffc8] mb-4 text-xs font-bold">DECRYPT_STATUS</h2>
+                <div class="w-full h-2 bg-gray-900 rounded overflow-hidden">
+                    <div class="h-full bg-[#00ffc8] w-[74%]"></div>
+                </div>
+            </div>
+        </aside>
+
+        <section class="col-span-3 min-h-[500px] glitch-border p-8 bg-black/50">
+            <div id="data-viewer" class="text-sm opacity-80">
+                <p class="text-[#00ffc8] mb-4 font-bold">INITIALIZING_DECRYPTION_STREAM...</p>
+                <div id="logs" class="space-y-1"></div>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        const logContainer = document.getElementById('logs');
+        const files = ["FILE_001.raw", "ASSET_ARCHIVE_99.png", "SYSTEM_PROC_X.log", "TRACK_MASTER_DUB.wav"];
+        
+        function addLog(text) {
+            const p = document.createElement('p');
+            p.innerText = `> ${new Date().toLocaleTimeString()} : ${text}`;
+            logContainer.appendChild(p);
+        }
+
+        setInterval(() => {
+            if(Math.random() > 0.7) {
+                addLog(`ACCESSING // ${files[Math.floor(Math.random() * files.length)]}`);
+            }
+        }, 2000);
+    </script>
+</body>
+</html>

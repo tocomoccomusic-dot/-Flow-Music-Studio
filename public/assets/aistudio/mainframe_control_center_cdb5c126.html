@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MAINFRAME — tocomocco</title>
+    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:ital,wght@0,300;0,400;0,500;1,300&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        :root { --r: #e10707; --g1: #0d0d0d; --g3: #1e1e1e; --w: #ffffff; --w40: rgba(255,255,255,.4); }
+        body { background: #000; color: var(--w); font-family: 'DM Sans', sans-serif; }
+        .sidebar { border-right: 1px solid var(--g3); }
+        .stat-card { background: var(--g1); border: 1px solid var(--g3); }
+        .metric { font-family: 'DM Mono', monospace; }
+    </style>
+</head>
+<body class="flex h-screen overflow-hidden">
+
+    <aside class="sidebar w-64 flex flex-col p-8">
+        <div class="mb-12">
+            <svg class="w-8 h-8 fill-red-600 mb-4" viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 4.5l7.5 13.5h-15L12 6.5z"/></svg>
+            <h1 class="font-['Bebas_Neue'] text-2xl tracking-widest">MAINFRAME</h1>
+        </div>
+        <nav class="flex flex-col gap-6 font-['DM_Mono'] text-xs uppercase tracking-widest text-white/50">
+            <a href="#" class="hover:text-red-500 transition">Analytics</a>
+            <a href="#" class="hover:text-red-500 transition text-white">Console</a>
+            <a href="#" class="hover:text-red-500 transition">User Database</a>
+            <a href="#" class="hover:text-red-500 transition">System Logs</a>
+        </nav>
+    </aside>
+
+    <main class="flex-1 p-12 overflow-y-auto">
+        <header class="flex justify-between items-end mb-12">
+            <div>
+                <h2 class="text-5xl font-['Bebas_Neue'] mb-2">SYSTEM CONSOLE</h2>
+                <p class="text-white/40">// Real-time node monitoring & infrastructure status</p>
+            </div>
+            <div class="bg-red-900/20 border border-red-900/50 px-4 py-2 rounded text-red-500 text-xs font-['DM_Mono']">
+                STATUS: OPTIMAL
+            </div>
+        </header>
+
+        <div class="grid grid-cols-3 gap-6 mb-12">
+            <div class="stat-card p-6">
+                <div class="text-white/40 text-xs mb-2">LIVE SESSIONS</div>
+                <div class="metric text-3xl">1,492</div>
+            </div>
+            <div class="stat-card p-6">
+                <div class="text-white/40 text-xs mb-2">DATA THROUGHPUT</div>
+                <div class="metric text-3xl">84.2 GB/s</div>
+            </div>
+            <div class="stat-card p-6">
+                <div class="text-white/40 text-xs mb-2">REVENUE (24H)</div>
+                <div class="metric text-3xl">$4,291.00</div>
+            </div>
+        </div>
+
+        <div class="stat-card p-8">
+            <h3 class="font-['Bebas_Neue'] text-2xl mb-6">SYSTEM TASKS</h3>
+            <div class="space-y-4">
+                <div class="flex items-center justify-between p-4 bg-white/5 border border-white/5 rounded">
+                    <span class="font-['DM_Mono'] text-sm">RE-INDEXING VINYL CATALOG</span>
+                    <button class="text-xs bg-red-600 px-3 py-1 hover:bg-red-700">PAUSE</button>
+                </div>
+                <div class="flex items-center justify-between p-4 bg-white/5 border border-white/5 rounded">
+                    <span class="font-['DM_Mono'] text-sm">SSL CERTIFICATE ROTATION</span>
+                    <button class="text-xs bg-white/10 px-3 py-1 hover:bg-white/20">VIEW</button>
+                </div>
+                <div class="flex items-center justify-between p-4 bg-white/5 border border-white/5 rounded">
+                    <span class="font-['DM_Mono'] text-sm">CDN CACHE PURGE</span>
+                    <button class="text-xs bg-white/10 px-3 py-1 hover:bg-white/20">TRIGGER</button>
+                </div>
+            </div>
+        </div>
+    </main>
+</body>
+</html>
