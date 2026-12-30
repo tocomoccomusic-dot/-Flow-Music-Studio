@@ -287,6 +287,12 @@ async function startServer() {
       const rawUrl = String(req.body?.url || "");
       const id = extractPlaylistId(rawUrl);
       if (!id) {
+        if (/flowmusic\.app\/library\//i.test(rawUrl)) {
+          return res.status(400).json({
+            error:
+              "Private Flow Music library pages (like /library/my-songs or /library/playlists) require login and cannot be imported directly. Add your songs to a public or unlisted playlist and paste its flowmusic.app/playlist/<uuid> link, or upload the audio files to Google Drive.",
+          });
+        }
         return res.status(400).json({ error: "Please paste a valid flowmusic.app playlist link or UUID." });
       }
       const data = await fetchFlowPlaylist(id, true);

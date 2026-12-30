@@ -2,14 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   Circle,
+  Compass,
   Download,
   Keyboard,
   Loader2,
+  Lock,
   Pause,
   Play,
   Repeat,
   RotateCcw,
   Square,
+  Unlock,
   X,
 } from "lucide-react";
 import type { FlowTrack } from "../types";
@@ -43,6 +46,8 @@ import {
 } from "../utils/beatAnalysis";
 import { getHarmonicMatch } from "../utils/camelot";
 import type { HotCue } from "../utils/djStorage";
+import { SAMPLER_PADS, triggerSamplerPad, type SamplerPadId } from "../utils/djSampler";
+import { useI18n } from "../utils/i18n";
 
 interface DeckNodeGraph {
   audio: HTMLAudioElement;
@@ -66,17 +71,35 @@ interface DjDeckViewProps {
   onSelectDeckA: (track: FlowTrack) => void;
   onSelectDeckB: (track: FlowTrack) => void;
   onPauseGlobalPlayer: () => void;
+  onOpenHarmonicGuide: () => void;
 }
 
 type CrossfaderCurve = "smooth" | "cut";
 
 const LOOP_BARS = [4, 8, 16, 32] as const;
+const ROLL_FRACTIONS = [
+  { label: "1/8", beats: 0.5 },
+  { label: "1/4", beats: 1 },
+  { label: "1/2", beats: 2 },
+  { label: "1b", beats: 4 },
+] as const;
 
 function formatClock(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+function applyPreservesPitch(audio: HTMLAudioElement | null, enabled: boolean): void {
+  if (!audio) return;
+  const el = audio as HTMLAudioElement & {
+    mozPreservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+  };
+  el.preservesPitch = enabled;
+  if ("mozPreservesPitch" in el) el.mozPreservesPitch = enabled;
+  if ("webkitPreservesPitch" in el) el.webkitPreservesPitch = enabled;
 }
 
 function computeCrossfaderGains(pos: number, curve: CrossfaderCurve): [number, number] {
@@ -98,9 +121,13 @@ export function DjDeckView({
   onSelectDeckA,
   onSelectDeckB,
   onPauseGlobalPlayer,
+  onOpenHarmonicGuide,
 }: DjDeckViewProps) {
+  const { t } = useI18n();
   const ctxRef = useRef<AudioContext | null>(null);
   const masterBusRef = useRef<GainNode | null>(null);
+  const masterLimiterRef = useRef<DynamicsCompressorNode | null>(null);
+  const recGainRef = useRef<GainNode | null>(null);
   const recDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recChunksRef = useRef<Blob[]>([]);
@@ -111,6 +138,7 @@ export function DjDeckView({
 
   const [analyserA, setAnalyserA] = useState<AnalyserNode | null>(null);
   const [analyserB, setAnalyserB] = useState<AnalyserNode | null>(null);
+  const [masterAnalyser, setMasterAnalyser] = useState<AnalyserNode | null>(null);
 
   const [playingA, setPlayingA] = useState(false);
   const [playingB, setPlayingB] = useState(false);
@@ -121,6 +149,8 @@ export function DjDeckView({
 
   const [rateA, setRateA] = useState(1);
   const [rateB, setRateB] = useState(1);
+  const [keyLockA, setKeyLockA] = useState(true);
+  const [keyLockB, setKeyLockB] = useState(true);
   const [nudgeA, setNudgeA] = useState(0); // -0.03 | 0 | 0.03
   const [nudgeB, setNudgeB] = useState(0);
   const [trimA, setTrimA] = useState(1);
@@ -150,9 +180,23 @@ export function DjDeckView({
   const tapTimesARef = useRef<number[]>([]);
   const tapTimesBRef = useRef<number[]>([]);
 
-  // Beat Loops
+  // Beat Loops, Slip Mode & Momentary Loop Roll
   const [loopA, setLoopA] = useState<{ start: number; end: number; bars: number; active: boolean } | null>(null);
   const [loopB, setLoopB] = useState<{ start: number; end: number; bars: number; active: boolean } | null>(null);
+  const [slipA, setSlipA] = useState(false);
+  const [slipB, setSlipB] = useState(false);
+  const [rollA, setRollA] = useState<{ start: number; end: number; label: string; startedAt: number; originTime: number } | null>(null);
+  const [rollB, setRollB] = useState<{ start: number; end: number; label: string; startedAt: number; originTime: number } | null>(null);
+
+  // Jog / Scrub wheel drag state
+  const jogDragRef = useRef<{ deck: "A" | "B"; lastX: number; time: number } | null>(null);
+
+  // Master Limiter / Clip Guard, Recording Gain & FX Sampler
+  const [clipGuard, setClipGuard] = useState(true);
+  const [recGain, setRecGain] = useState(1.0);
+  const [isClipping, setIsClipping] = useState(false);
+  const [samplerVol, setSamplerVol] = useState(0.75);
+  const [activePad, setActivePad] = useState<SamplerPadId | null>(null);
 
   // Auto-Mix state
   const [autoMixDuration, setAutoMixDuration] = useState<number>(8);
@@ -195,14 +239,36 @@ export function DjDeckView({
     if (!masterBusRef.current) {
       const master = ctx.createGain();
       master.gain.value = 1;
-      master.connect(ctx.destination);
+
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = clipGuard ? -1.5 : 0;
+      limiter.knee.value = 0;
+      limiter.ratio.value = clipGuard ? 20 : 1;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.08;
+
+      const mAnalyser = ctx.createAnalyser();
+      mAnalyser.fftSize = 256;
+      mAnalyser.smoothingTimeConstant = 0.72;
+
+      const rGain = ctx.createGain();
+      rGain.gain.value = recGain;
       const recDest = ctx.createMediaStreamDestination();
-      master.connect(recDest);
+
+      master.connect(limiter);
+      limiter.connect(mAnalyser);
+      mAnalyser.connect(ctx.destination);
+      mAnalyser.connect(rGain);
+      rGain.connect(recDest);
+
       masterBusRef.current = master;
+      masterLimiterRef.current = limiter;
+      recGainRef.current = rGain;
       recDestRef.current = recDest;
+      setMasterAnalyser(mAnalyser);
     }
     return ctx;
-  }, []);
+  }, [clipGuard, recGain]);
 
   const ensureGraph = useCallback(
     (deck: "A" | "B"): DeckNodeGraph | null => {
@@ -332,13 +398,57 @@ export function DjDeckView({
     applyDeckFx(nodeBRef.current?.fx ?? null, ctxRef.current, fxB, effectiveBpmB);
   }, [fxB, effectiveBpmB]);
 
-  // Playback rates + momentary nudge
+  // Master Limiter (Clip Guard) & Recording Gain live updates
   useEffect(() => {
-    if (audioARef.current) audioARef.current.playbackRate = Math.max(0.5, Math.min(2, rateA + nudgeA));
-  }, [rateA, nudgeA]);
+    const lim = masterLimiterRef.current;
+    const ctx = ctxRef.current;
+    if (lim && ctx) {
+      lim.threshold.setTargetAtTime(clipGuard ? -1.5 : 0, ctx.currentTime, 0.02);
+      lim.ratio.setTargetAtTime(clipGuard ? 20 : 1, ctx.currentTime, 0.02);
+    }
+  }, [clipGuard]);
+
   useEffect(() => {
-    if (audioBRef.current) audioBRef.current.playbackRate = Math.max(0.5, Math.min(2, rateB + nudgeB));
-  }, [rateB, nudgeB]);
+    if (recGainRef.current && ctxRef.current) {
+      recGainRef.current.gain.setTargetAtTime(recGain, ctxRef.current.currentTime, 0.02);
+    }
+  }, [recGain]);
+
+  // Master peak clip detector
+  useEffect(() => {
+    if (!masterAnalyser || (!playingA && !playingB)) {
+      setIsClipping(false);
+      return;
+    }
+    const buf = new Float32Array(masterAnalyser.fftSize);
+    let raf = 0;
+    const check = () => {
+      masterAnalyser.getFloatTimeDomainData(buf);
+      let peak = 0;
+      for (let i = 0; i < buf.length; i++) {
+        const v = Math.abs(buf[i]);
+        if (v > peak) peak = v;
+      }
+      setIsClipping(peak >= 0.96);
+      raf = window.requestAnimationFrame(check);
+    };
+    raf = window.requestAnimationFrame(check);
+    return () => window.cancelAnimationFrame(raf);
+  }, [masterAnalyser, playingA, playingB]);
+
+  // Playback rates, Key Lock (Master Tempo) & momentary nudge
+  useEffect(() => {
+    const audio = audioARef.current;
+    if (!audio) return;
+    applyPreservesPitch(audio, keyLockA);
+    audio.playbackRate = Math.max(0.5, Math.min(2, rateA + nudgeA));
+  }, [rateA, nudgeA, keyLockA, deckATrack?.id]);
+  useEffect(() => {
+    const audio = audioBRef.current;
+    if (!audio) return;
+    applyPreservesPitch(audio, keyLockB);
+    audio.playbackRate = Math.max(0.5, Math.min(2, rateB + nudgeB));
+  }, [rateB, nudgeB, keyLockB, deckBTrack?.id]);
 
   // Reset & analyze beatgrid on track swap
   useEffect(() => {
@@ -569,6 +679,45 @@ export function DjDeckView({
     setLoop({ start: nowTime, end, bars, active: true });
   };
 
+  const startLoopRoll = (deck: "A" | "B", beats: number, label: string) => {
+    const nowTime = deck === "A" ? timeA : timeB;
+    const bpm = deck === "A" ? effectiveBpmA : effectiveBpmB;
+    const dur = deck === "A" ? durA : durB;
+    const len = Math.max(0.08, (beats * 60) / Math.max(40, bpm));
+    const end = dur > 0 ? Math.min(dur, nowTime + len) : nowTime + len;
+    const payload = { start: nowTime, end, label, startedAt: performance.now(), originTime: nowTime };
+    if (deck === "A") setRollA(payload);
+    else setRollB(payload);
+  };
+
+  const stopLoopRoll = (deck: "A" | "B") => {
+    const roll = deck === "A" ? rollA : rollB;
+    const slip = deck === "A" ? slipA : slipB;
+    const audio = deck === "A" ? audioARef.current : audioBRef.current;
+    const rate = deck === "A" ? rateA : rateB;
+    const dur = deck === "A" ? durA : durB;
+    if (deck === "A") setRollA(null);
+    else setRollB(null);
+    if (roll && slip && audio) {
+      const elapsedSec = ((performance.now() - roll.startedAt) / 1000) * rate;
+      const target = Math.max(0, Math.min(dur || 99999, roll.originTime + elapsedSec));
+      audio.currentTime = target;
+      if (deck === "A") setTimeA(target);
+      else setTimeB(target);
+    }
+  };
+
+  const handleFireSampler = useCallback(
+    (padId: SamplerPadId) => {
+      const ctx = ensureContextAndMaster();
+      const dest = masterBusRef.current ?? ctx.destination;
+      triggerSamplerPad(ctx, dest, padId, samplerVol);
+      setActivePad(padId);
+      window.setTimeout(() => setActivePad((c) => (c === padId ? null : c)), 180);
+    },
+    [ensureContextAndMaster, samplerVol]
+  );
+
   // Auto-Mix automated transition with bass swap
   const cancelAutoMix = useCallback(() => {
     if (autoMixRafRef.current) {
@@ -797,11 +946,19 @@ export function DjDeckView({
         setCrossfader((v) => Math.max(0, Number((v - 0.05).toFixed(2))));
       } else if (e.key === "ArrowRight") {
         setCrossfader((v) => Math.min(1, Number((v + 0.05).toFixed(2))));
+      } else if (k === "z") {
+        handleFireSampler("airhorn");
+      } else if (k === "x") {
+        handleFireSampler("riser");
+      } else if (k === "c") {
+        handleFireSampler("subdrop");
+      } else if (k === "v") {
+        handleFireSampler("clap");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleHotCueClick, resetDeck, toggleDeck]);
+  }, [handleFireSampler, handleHotCueClick, resetDeck, toggleDeck]);
 
   const harmonicPair = getHarmonicMatch(deckATrack?.musicalKey, deckBTrack?.musicalKey);
   const [gainAVal, gainBVal] = computeCrossfaderGains(crossfader, curve);
@@ -877,13 +1034,40 @@ export function DjDeckView({
           ))}
         </select>
 
-        {/* Platter + Transport + VU */}
+        {/* Interactive Jog / Scrub Platter + Transport + VU */}
         <div className="flex items-center gap-4">
-          <div className="relative w-20 h-20 shrink-0">
+          <div
+            role="slider"
+            tabIndex={0}
+            aria-label={`Deck ${deck} jog scrub wheel`}
+            aria-valuemin={0}
+            aria-valuemax={Math.round(dur || 1)}
+            aria-valuenow={Math.round(time)}
+            title="Drag left or right to scrub fast"
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              jogDragRef.current = { deck, lastX: e.clientX, time };
+            }}
+            onPointerMove={(e) => {
+              const st = jogDragRef.current;
+              if (!st || st.deck !== deck) return;
+              const dx = e.clientX - st.lastX;
+              st.lastX = e.clientX;
+              st.time = Math.max(0, Math.min(dur || 99999, st.time + dx * 0.14));
+              seekDeck(deck, st.time);
+            }}
+            onPointerUp={() => {
+              jogDragRef.current = null;
+            }}
+            onPointerCancel={() => {
+              jogDragRef.current = null;
+            }}
+            className="relative w-20 h-20 shrink-0 cursor-grab active:cursor-grabbing select-none touch-none"
+          >
             <div
-              className={`w-20 h-20 rounded-full overflow-hidden border ${
-                isA ? "border-white/15" : "border-amber-500/30"
-              } bg-zinc-900 ${playing ? "animate-vinyl" : ""}`}
+              className={`w-20 h-20 rounded-full overflow-hidden border-2 ${
+                isA ? "border-white/20 hover:border-zinc-300" : "border-amber-500/40 hover:border-amber-400"
+              } bg-zinc-900 ${playing ? "animate-vinyl" : ""} pointer-events-none`}
             >
               <Artwork
                 src={track?.imageUrl}
@@ -893,7 +1077,7 @@ export function DjDeckView({
               />
             </div>
             <div
-              className={`absolute inset-0 m-auto w-4 h-4 rounded-full bg-[#0b0b0d] border ${
+              className={`absolute inset-0 m-auto w-4 h-4 rounded-full bg-[#0b0b0d] border pointer-events-none ${
                 isA ? "border-white/20" : "border-amber-500/40"
               }`}
             />
@@ -1040,6 +1224,47 @@ export function DjDeckView({
           </div>
         </div>
 
+        {/* Slip Mode + Momentary Loop Roll */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => (isA ? setSlipA((v) => !v) : setSlipB((v) => !v))}
+            className={`px-2.5 py-1 rounded-md border text-[11px] font-mono transition-colors ${
+              (isA ? slipA : slipB)
+                ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                : "border-white/10 bg-[#0b0b0d] text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            {t("slipMode")}: {(isA ? slipA : slipB) ? "ON" : "OFF"}
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-mono text-zinc-500">{t("loopRoll")}</span>
+            {ROLL_FRACTIONS.map((rf) => {
+              const active = (isA ? rollA : rollB)?.label === rf.label;
+              return (
+                <button
+                  key={rf.label}
+                  type="button"
+                  onPointerDown={() => startLoopRoll(deck, rf.beats, rf.label)}
+                  onPointerUp={() => stopLoopRoll(deck)}
+                  onPointerLeave={() => {
+                    if ((isA ? rollA : rollB)?.label === rf.label) stopLoopRoll(deck);
+                  }}
+                  onPointerCancel={() => stopLoopRoll(deck)}
+                  className={`px-2 py-1 rounded border text-[10px] font-mono transition-colors select-none touch-none ${
+                    active
+                      ? activeBtn
+                      : "border-white/10 bg-[#0b0b0d] text-zinc-300 hover:border-white/25"
+                  }`}
+                >
+                  {rf.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* 3-Band EQ + Pitch/Nudge + Trim */}
         <div className="pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
@@ -1072,11 +1297,35 @@ export function DjDeckView({
             />
           </div>
 
-          <div className="flex-1 min-w-[140px] max-w-[190px] space-y-2.5">
-            <label className="block space-y-1">
-              <div className="flex justify-between text-[11px] font-mono text-zinc-400 tabular-nums">
+          <div className="flex-1 min-w-[150px] max-w-[210px] space-y-2.5">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-400 tabular-nums">
                 <span>Pitch</span>
-                <span>{((rate - 1) * 100).toFixed(1)}%</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-pressed={isA ? keyLockA : keyLockB}
+                    onClick={() => (isA ? setKeyLockA((v) => !v) : setKeyLockB((v) => !v))}
+                    title={
+                      (isA ? keyLockA : keyLockB)
+                        ? "Key Lock (Master Tempo) ON — pitch stays constant when changing BPM"
+                        : "Key Lock OFF — pitch shifts naturally with BPM like vinyl"
+                    }
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono flex items-center gap-1 transition-colors whitespace-nowrap ${
+                      (isA ? keyLockA : keyLockB)
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                        : "border-white/10 bg-[#0b0b0d] text-zinc-500 hover:text-zinc-200 hover:border-white/25"
+                    }`}
+                  >
+                    {(isA ? keyLockA : keyLockB) ? (
+                      <Lock className="w-2.5 h-2.5" />
+                    ) : (
+                      <Unlock className="w-2.5 h-2.5" />
+                    )}
+                    MT
+                  </button>
+                  <span>{((rate - 1) * 100).toFixed(1)}%</span>
+                </div>
               </div>
               <input
                 type="range"
@@ -1088,7 +1337,7 @@ export function DjDeckView({
                 onChange={(e) => setRate(Number(e.target.value))}
                 className={`studio-slider w-full ${isA ? "" : "amber"}`}
               />
-            </label>
+            </div>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -1203,20 +1452,27 @@ export function DjDeckView({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">Dual Deck Mixer</h1>
-          <p className="mt-0.5 text-sm text-zinc-400">
-            Waveforms, beat loops, hot cues, BPM sync, auto-mix, and live session recording.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">{t("deckTitle")}</h1>
+          <p className="mt-0.5 text-sm text-zinc-400">{t("deckSubtitle")}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenHarmonicGuide}
+            className="px-3 py-2 rounded-lg border border-white/10 text-xs text-zinc-300 hover:bg-white/5 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Compass className="w-3.5 h-3.5" />
+            {t("harmonicGuide")}
+          </button>
+
           <button
             type="button"
             onClick={() => setShowShortcuts((v) => !v)}
             className="px-3 py-2 rounded-lg border border-white/10 text-xs text-zinc-300 hover:bg-white/5 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Keyboard className="w-3.5 h-3.5" />
-            Shortcuts
+            {t("shortcuts")}
           </button>
 
           {!isRecording ? (
@@ -1226,7 +1482,7 @@ export function DjDeckView({
               className="px-3.5 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 transition-colors text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Circle className="w-3 h-3 fill-rose-400 text-rose-400" />
-              Record Mix
+              {t("recordMix")}
             </button>
           ) : (
             <button
@@ -1235,7 +1491,7 @@ export function DjDeckView({
               className="px-3.5 py-2 rounded-lg bg-rose-500 text-white hover:bg-rose-400 transition-colors text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Square className="w-3 h-3 fill-current" />
-              Stop ({formatClock(recSeconds)})
+              {t("stopRec")} ({formatClock(recSeconds)})
             </button>
           )}
         </div>
@@ -1282,11 +1538,12 @@ export function DjDeckView({
 
       {/* Keyboard Shortcuts Reference */}
       {showShortcuts && (
-        <div className="rounded-lg border border-white/10 bg-[#131317] px-4 py-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs text-zinc-400">
+        <div className="rounded-lg border border-white/10 bg-[#131317] px-4 py-3 grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs text-zinc-400">
           <div><span className="font-mono text-zinc-200">Q / P</span> · Play Deck A / B</div>
           <div><span className="font-mono text-zinc-200">W / O</span> · Cue Deck A / B</div>
           <div><span className="font-mono text-zinc-200">1–4</span> · Hot Cues A (Shift: B)</div>
           <div><span className="font-mono text-zinc-200">A S D / J K L</span> · EQ Kill A / B</div>
+          <div><span className="font-mono text-zinc-200">Z X C V</span> · FX Sampler</div>
         </div>
       )}
 
@@ -1303,12 +1560,15 @@ export function DjDeckView({
         crossOrigin="anonymous"
         preload="metadata"
         onTimeUpdate={(e) => {
-          const t = e.currentTarget.currentTime;
-          if (loopA?.active && t >= loopA.end) {
+          const curT = e.currentTarget.currentTime;
+          if (rollA && curT >= rollA.end) {
+            e.currentTarget.currentTime = rollA.start;
+            setTimeA(rollA.start);
+          } else if (loopA?.active && curT >= loopA.end) {
             e.currentTarget.currentTime = loopA.start;
             setTimeA(loopA.start);
           } else {
-            setTimeA(t);
+            setTimeA(curT);
           }
         }}
         onLoadedMetadata={(e) => setDurA(e.currentTarget.duration || deckATrack?.durationSec || 0)}
@@ -1320,12 +1580,15 @@ export function DjDeckView({
         crossOrigin="anonymous"
         preload="metadata"
         onTimeUpdate={(e) => {
-          const t = e.currentTarget.currentTime;
-          if (loopB?.active && t >= loopB.end) {
+          const curT = e.currentTarget.currentTime;
+          if (rollB && curT >= rollB.end) {
+            e.currentTarget.currentTime = rollB.start;
+            setTimeB(rollB.start);
+          } else if (loopB?.active && curT >= loopB.end) {
             e.currentTarget.currentTime = loopB.start;
             setTimeB(loopB.start);
           } else {
-            setTimeB(t);
+            setTimeB(curT);
           }
         }}
         onLoadedMetadata={(e) => setDurB(e.currentTarget.duration || deckBTrack?.durationSec || 0)}
@@ -1454,6 +1717,104 @@ export function DjDeckView({
               </button>
             </div>
           )}
+        </div>
+      </section>
+
+      {/* Master Limiter / Clip Guard + Recording Gain + One-Shot DJ FX Sampler */}
+      <section className="rounded-xl border border-white/[0.08] bg-[#131317] px-5 py-4 grid grid-cols-1 lg:grid-cols-2 gap-5 items-center">
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-xs font-medium text-zinc-300">{t("masterBus")}</div>
+            <div className="flex items-center gap-2">
+              <span
+                className={`px-2 py-0.5 rounded font-mono text-[10px] border transition-colors ${
+                  isClipping
+                    ? "border-rose-500 bg-rose-500/25 text-rose-300"
+                    : "border-white/10 bg-[#0b0b0d] text-zinc-500"
+                }`}
+              >
+                {isClipping ? "CLIP" : "SAFE"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setClipGuard((v) => !v)}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-mono transition-colors ${
+                  clipGuard
+                    ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300"
+                    : "border-white/10 bg-[#0b0b0d] text-zinc-400"
+                }`}
+              >
+                {t("clipGuard")}: {clipGuard ? "ON" : "OFF"}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4">
+            <div className="flex-1">
+              <VuMeter
+                analyser={masterAnalyser}
+                isPlaying={playingA || playingB}
+                accent="amber"
+                orientation="horizontal"
+              />
+            </div>
+            <label className="w-36 space-y-1 shrink-0">
+              <div className="flex justify-between text-[10px] font-mono text-zinc-400 tabular-nums">
+                <span>{t("recGain")}</span>
+                <span>{Math.round(recGain * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={1.5}
+                step={0.02}
+                value={recGain}
+                onDoubleClick={() => setRecGain(1)}
+                onChange={(e) => setRecGain(Number(e.target.value))}
+                className="studio-slider amber w-full"
+              />
+            </label>
+          </div>
+        </div>
+
+        <div className="space-y-2.5 lg:border-l lg:border-white/[0.06] lg:pl-5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-zinc-300">{t("samplerPads")}</span>
+            <label className="flex items-center gap-2 text-[10px] font-mono text-zinc-400">
+              <span>Vol {Math.round(samplerVol * 100)}%</span>
+              <input
+                type="range"
+                min={0.1}
+                max={1}
+                step={0.02}
+                value={samplerVol}
+                onChange={(e) => setSamplerVol(Number(e.target.value))}
+                className="studio-slider w-20"
+              />
+            </label>
+          </div>
+          <div className="grid grid-cols-4 gap-2">
+            {SAMPLER_PADS.map((pad) => {
+              const hot = activePad === pad.id;
+              return (
+                <button
+                  key={pad.id}
+                  type="button"
+                  onClick={() => handleFireSampler(pad.id)}
+                  className={`py-2.5 rounded-lg border text-xs font-medium transition-colors flex flex-col items-center gap-0.5 ${
+                    hot
+                      ? "border-amber-400 bg-amber-400 text-zinc-950 font-semibold"
+                      : "border-white/10 bg-[#0b0b0d] text-zinc-200 hover:border-amber-400/50 hover:bg-amber-500/10"
+                  }`}
+                >
+                  <span>{pad.label}</span>
+                  <span className={`text-[9px] font-mono ${hot ? "text-zinc-900" : "text-zinc-500"}`}>
+                    [{pad.keyHint}]
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </section>
     </div>

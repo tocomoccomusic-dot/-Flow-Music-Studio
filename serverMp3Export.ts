@@ -5,12 +5,18 @@ import path from "path";
 import { spawn } from "child_process";
 import { analyzeAudioFileOnServer, type ServerTrackAnalysis } from "./serverAudioAnalysis.ts";
 
+export type TransitionCurveType = "bass-swap" | "smooth" | "filter-cut" | "drop";
+
 export interface Mp3TrackInput {
   title: string;
   artist?: string;
   audioUrl: string;
   durationSec?: number;
   bpm?: number | null;
+  mixInSec?: number;
+  mixOutSec?: number;
+  transitionBeatsOut?: 8 | 16 | 32 | 64;
+  transitionCurveOut?: TransitionCurveType;
 }
 
 export interface MixPlanEntry {
@@ -21,6 +27,8 @@ export interface MixPlanEntry {
   mixInSec: number;
   mixOutSec: number;
   tempoRatio: number;
+  transitionCurve?: TransitionCurveType;
+  transitionBeats?: number;
 }
 
 export interface Mp3ExportJob {
@@ -40,8 +48,71 @@ export interface Mp3ExportJob {
 }
 
 const jobs = new Map<string, Mp3ExportJob>();
-const JOB_TTL_MS = 15 * 60 * 1000;
+const JOB_ROOT_DIR = path.join(os.tmpdir(), "flow-mp3-jobs");
+const JOB_TTL_MS = 30 * 60 * 1000;
+const JOB_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALLOWED_MEDIA_HOST = "media.flowmusic.app";
+
+function ensureJobRootDir(): void {
+  try {
+    fs.mkdirSync(JOB_ROOT_DIR, { recursive: true });
+  } catch {
+    // Ignore mkdir errors
+  }
+}
+
+function persistJobMeta(job: Mp3ExportJob): void {
+  try {
+    fs.mkdirSync(job.tempDir, { recursive: true });
+    const metaPath = path.join(job.tempDir, "job.json");
+    fs.writeFileSync(metaPath, JSON.stringify(job), "utf8");
+  } catch {
+    // Ignore disk persistence errors
+  }
+}
+
+function loadJobsFromDisk(): void {
+  try {
+    if (!fs.existsSync(JOB_ROOT_DIR)) return;
+    const now = Date.now();
+    for (const entry of fs.readdirSync(JOB_ROOT_DIR)) {
+      if (!JOB_UUID_REGEX.test(entry)) continue;
+      const dir = path.join(JOB_ROOT_DIR, entry);
+      const metaPath = path.join(dir, "job.json");
+      if (!fs.existsSync(metaPath)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Mp3ExportJob;
+        if (!parsed?.id || parsed.id !== entry) continue;
+        if (now - parsed.createdAt > JOB_TTL_MS) {
+          fs.rmSync(dir, { recursive: true, force: true });
+          continue;
+        }
+        if (
+          parsed.status === "downloading" ||
+          parsed.status === "analyzing" ||
+          parsed.status === "encoding"
+        ) {
+          parsed.status = "error";
+          parsed.error =
+            "Export was interrupted by a server restart. Please start the export again.";
+          parsed.message = parsed.error;
+          persistJobMeta(parsed);
+        } else if (parsed.status === "ready" && !fs.existsSync(parsed.outPath)) {
+          fs.rmSync(dir, { recursive: true, force: true });
+          continue;
+        }
+        jobs.set(parsed.id, parsed);
+      } catch {
+        // Ignore corrupt metadata
+      }
+    }
+  } catch {
+    // Ignore scan errors
+  }
+}
+
+ensureJobRootDir();
+loadJobsFromDisk();
 
 function slugify(name: string): string {
   const s = name
@@ -137,6 +208,7 @@ async function downloadFile(url: string, destPath: string): Promise<void> {
 }
 
 export function getMp3Job(jobId: string): Mp3ExportJob | undefined {
+  if (!JOB_UUID_REGEX.test(jobId)) return undefined;
   return jobs.get(jobId);
 }
 
@@ -177,14 +249,20 @@ function snapToNearestBeat(
 }
 
 function buildProClubFilterGraph(
-  tracks: Array<{ title: string; artist: string }>,
+  tracks: Array<{
+    title: string;
+    artist: string;
+    mixInSec?: number;
+    mixOutSec?: number;
+    transitionBeatsOut?: 8 | 16 | 32 | 64;
+    transitionCurveOut?: TransitionCurveType;
+  }>,
   analyses: ServerTrackAnalysis[],
-  transitionBeats: 16 | 32,
+  defaultTransitionBeats: 16 | 32,
   timeStretchBpm: boolean,
   normalizeLufs: boolean
 ): { filterComplex: string; estTotalSec: number; mixPlan: MixPlanEntry[] } {
   const n = analyses.length;
-  const normFilter = normalizeLufs ? ",loudnorm=I=-14:TP=-1.0:LRA=11" : "";
 
   const tempoRatios = new Array<number>(n).fill(1);
   const effBpms = analyses.map((a) => a.bpm);
@@ -205,8 +283,16 @@ function buildProClubFilterGraph(
     const dur = a.durationSec / r;
     const beatSec = 60 / effBpms[i];
     const firstBeat = a.firstBeatSec / r;
-    const mixIn = a.mixInSec / r;
-    const mixOut = a.mixOutSec / r;
+    const customIn = tracks[i].mixInSec;
+    const customOut = tracks[i].mixOutSec;
+    const mixIn =
+      typeof customIn === "number" && Number.isFinite(customIn) && customIn >= 0
+        ? Math.min(dur - 8, customIn / r)
+        : a.mixInSec / r;
+    const mixOut =
+      typeof customOut === "number" && Number.isFinite(customOut) && customOut > 0
+        ? Math.min(dur, customOut / r)
+        : a.mixOutSec / r;
 
     const startTrim = snapToNearestBeat(mixIn, firstBeat, beatSec, 0, Math.max(0, dur - 10));
     const endTrim = snapToNearestBeat(mixOut, firstBeat, beatSec, Math.min(dur, startTrim + 8), dur);
@@ -214,16 +300,29 @@ function buildProClubFilterGraph(
   });
 
   const overlaps: number[] = [];
+  const usedBeats: number[] = [];
+  const usedCurves: TransitionCurveType[] = [];
+
   for (let i = 0; i < n - 1; i++) {
     const avgBeat = 60 / effBpms[i];
-    const desired = transitionBeats * avgBeat;
+    const curveType: TransitionCurveType = tracks[i].transitionCurveOut ?? "bass-swap";
+    usedCurves.push(curveType);
+
+    const requestedBeats =
+      curveType === "drop" ? 1 : tracks[i].transitionBeatsOut ?? defaultTransitionBeats;
     const maxSafe = Math.min(
-      (scaled[i].endTrim - scaled[i].startTrim) * 0.36,
-      (scaled[i + 1].endTrim - scaled[i + 1].startTrim) * 0.36
+      (scaled[i].endTrim - scaled[i].startTrim) * 0.4,
+      (scaled[i + 1].endTrim - scaled[i + 1].startTrim) * 0.4
     );
-    const maxBeats = Math.max(4, Math.floor(maxSafe / (avgBeat * 4)) * 4);
-    const beatsUsed = Math.min(transitionBeats, maxBeats);
-    overlaps.push(Number(Math.max(1.5, beatsUsed * avgBeat).toFixed(4)));
+    if (curveType === "drop") {
+      usedBeats.push(1);
+      overlaps.push(Number(Math.max(0.18, Math.min(0.45, avgBeat * 0.5)).toFixed(4)));
+    } else {
+      const maxBeats = Math.max(4, Math.floor(maxSafe / (avgBeat * 4)) * 4);
+      const beatsUsed = Math.min(requestedBeats, maxBeats);
+      usedBeats.push(beatsUsed);
+      overlaps.push(Number(Math.max(1.5, beatsUsed * avgBeat).toFixed(4)));
+    }
   }
 
   const parts: string[] = [];
@@ -235,7 +334,7 @@ function buildProClubFilterGraph(
     const s = scaled[i];
     const r = tempoRatios[i];
     const tempoFilter =
-      Math.abs(r - 1) > 0.002 ? `,rubberband=tempo=${r.toFixed(5)}:pitch=1` : "";
+      Math.abs(r - 1) > 0.002 ? `,atempo=${r.toFixed(5)}` : "";
     const inOv = i > 0 ? overlaps[i - 1] : 0;
     const outOv = i < n - 1 ? overlaps[i] : 0;
 
@@ -246,7 +345,7 @@ function buildProClubFilterGraph(
     const bodyEnd = Math.max(bodyStart + 0.1, trackLen - outOv);
 
     parts.push(
-      `[${i}:a]atrim=start=${rawStart}:end=${rawEnd},asetpts=PTS-STARTPTS${tempoFilter},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo${normFilter}[tr${i}]`
+      `[${i}:a]atrim=start=${rawStart}:end=${rawEnd},asetpts=PTS-STARTPTS${tempoFilter},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[tr${i}]`
     );
 
     const splits: string[] = [];
@@ -291,6 +390,8 @@ function buildProClubFilterGraph(
       mixInSec: Number(s.startTrim.toFixed(2)),
       mixOutSec: Number(s.endTrim.toFixed(2)),
       tempoRatio: Number(tempoRatios[i].toFixed(4)),
+      transitionCurve: i < n - 1 ? usedCurves[i] : undefined,
+      transitionBeats: i < n - 1 ? usedBeats[i] : undefined,
     });
 
     concatLabels.push(`[segB${i}]`);
@@ -299,28 +400,47 @@ function buildProClubFilterGraph(
 
     if (i < n - 1) {
       const d = overlaps[i];
+      const curveType = usedCurves[i];
       const mid = Number((d * 0.5).toFixed(4));
       const dStr = d.toFixed(4);
       const midStr = mid.toFixed(4);
 
-      parts.push(`[ovA${i}]asplit=2[a_hi_in${i}][a_lo_in${i}]`);
-      parts.push(`[a_hi_in${i}]highpass=f=220,afade=t=out:st=0:d=${dStr}:curve=qsin[a_hi${i}]`);
-      parts.push(`[a_lo_in${i}]lowpass=f=220,afade=t=out:st=0:d=${midStr}:curve=qsin[a_lo${i}]`);
+      if (curveType === "smooth") {
+        parts.push(`[ovA${i}]afade=t=out:st=0:d=${dStr}:curve=qsin[a_sm${i}]`);
+        parts.push(`[ovB${i}]afade=t=in:st=0:d=${dStr}:curve=qsin[b_sm${i}]`);
+        parts.push(`[a_sm${i}][b_sm${i}]amix=inputs=2:duration=longest:normalize=0[mix${i}]`);
+      } else if (curveType === "filter-cut") {
+        parts.push(`[ovA${i}]highpass=f=680,afade=t=out:st=0:d=${dStr}:curve=qsin[a_fc${i}]`);
+        parts.push(`[ovB${i}]afade=t=in:st=0:d=${midStr}:curve=qsin[b_fc${i}]`);
+        parts.push(`[a_fc${i}][b_fc${i}]amix=inputs=2:duration=longest:normalize=0[mix${i}]`);
+      } else if (curveType === "drop") {
+        parts.push(`[ovA${i}]afade=t=out:st=0:d=${dStr}:curve=tri[a_dr${i}]`);
+        parts.push(`[ovB${i}]afade=t=in:st=0:d=${Math.min(0.08, d).toFixed(4)}:curve=tri[b_dr${i}]`);
+        parts.push(`[a_dr${i}][b_dr${i}]amix=inputs=2:duration=longest:normalize=0[mix${i}]`);
+      } else {
+        // Classic club 220 Hz Bass Swap
+        parts.push(`[ovA${i}]asplit=2[a_hi_in${i}][a_lo_in${i}]`);
+        parts.push(`[a_hi_in${i}]highpass=f=220,afade=t=out:st=0:d=${dStr}:curve=qsin[a_hi${i}]`);
+        parts.push(`[a_lo_in${i}]lowpass=f=220,afade=t=out:st=0:d=${midStr}:curve=qsin[a_lo${i}]`);
 
-      parts.push(`[ovB${i}]asplit=2[b_hi_in${i}][b_lo_in${i}]`);
-      parts.push(`[b_hi_in${i}]highpass=f=220,afade=t=in:st=0:d=${dStr}:curve=qsin[b_hi${i}]`);
-      parts.push(`[b_lo_in${i}]lowpass=f=220,afade=t=in:st=${midStr}:d=${midStr}:curve=qsin[b_lo${i}]`);
+        parts.push(`[ovB${i}]asplit=2[b_hi_in${i}][b_lo_in${i}]`);
+        parts.push(`[b_hi_in${i}]highpass=f=220,afade=t=in:st=0:d=${dStr}:curve=qsin[b_hi${i}]`);
+        parts.push(`[b_lo_in${i}]lowpass=f=220,afade=t=in:st=${midStr}:d=${midStr}:curve=qsin[b_lo${i}]`);
 
-      parts.push(
-        `[a_hi${i}][a_lo${i}][b_hi${i}][b_lo${i}]amix=inputs=4:duration=longest:normalize=0[mix${i}]`
-      );
+        parts.push(
+          `[a_hi${i}][a_lo${i}][b_hi${i}][b_lo${i}]amix=inputs=4:duration=longest:normalize=0[mix${i}]`
+        );
+      }
       concatLabels.push(`[mix${i}]`);
       runningSec += d;
       estTotalSec += d;
     }
   }
 
-  const filterComplex = `${parts.join(";")};${concatLabels.join("")}concat=n=${concatLabels.length}:v=0:a=1[outa]`;
+  const concatFilter = normalizeLufs
+    ? `${concatLabels.join("")}concat=n=${concatLabels.length}:v=0:a=1[raw_out];[raw_out]loudnorm=I=-14:TP=-1.0:LRA=11[outa]`
+    : `${concatLabels.join("")}concat=n=${concatLabels.length}:v=0:a=1[outa]`;
+  const filterComplex = `${parts.join(";")};${concatFilter}`;
   return { filterComplex, estTotalSec: Math.max(1, estTotalSec), mixPlan };
 }
 
@@ -332,6 +452,7 @@ function runFfmpegEncode(
   return new Promise<void>((resolve, reject) => {
     const proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
     let stderrTail = "";
+    let lastPersistAt = 0;
 
     proc.stderr.on("data", (chunk: Buffer) => {
       const text = chunk.toString();
@@ -343,6 +464,11 @@ function runFfmpegEncode(
         const mm = Math.floor(secs / 60);
         const ss = Math.floor(secs % 60).toString().padStart(2, "0");
         job.message = `Encoding MP3 320 kbps · ${mm}:${ss} processed`;
+        const now = Date.now();
+        if (now - lastPersistAt > 5000) {
+          lastPersistAt = now;
+          persistJobMeta(job);
+        }
       }
     });
 
@@ -365,21 +491,55 @@ export function startMp3ExportJob(options: {
   normalizeLufs?: boolean;
   coverImageUrl?: string;
 }): Mp3ExportJob {
+  const validCurves = new Set<TransitionCurveType>(["bass-swap", "smooth", "filter-cut", "drop"]);
+  const validBeats = new Set([8, 16, 32, 64]);
+
   const cleanTracks = options.tracks
     .map((t) => {
       const validUrl = validateFlowAudioUrl(t.audioUrl);
       if (!validUrl) return null;
+      const mixInSec =
+        typeof t.mixInSec === "number" && Number.isFinite(t.mixInSec) && t.mixInSec >= 0
+          ? t.mixInSec
+          : undefined;
+      const mixOutSec =
+        typeof t.mixOutSec === "number" && Number.isFinite(t.mixOutSec) && t.mixOutSec > 0
+          ? t.mixOutSec
+          : undefined;
+      const transitionBeatsOut =
+        typeof t.transitionBeatsOut === "number" && validBeats.has(t.transitionBeatsOut)
+          ? (t.transitionBeatsOut as 8 | 16 | 32 | 64)
+          : undefined;
+      const transitionCurveOut =
+        t.transitionCurveOut && validCurves.has(t.transitionCurveOut)
+          ? t.transitionCurveOut
+          : undefined;
       return {
         title: String(t.title || "Track"),
         artist: String(t.artist || options.artist || "Flow Studio"),
         audioUrl: validUrl,
         durationSec: Number.isFinite(Number(t.durationSec)) ? Number(t.durationSec) : 0,
         bpm: typeof t.bpm === "number" && Number.isFinite(t.bpm) ? t.bpm : null,
+        mixInSec,
+        mixOutSec,
+        transitionBeatsOut,
+        transitionCurveOut,
       };
     })
     .filter(
-      (t): t is { title: string; artist: string; audioUrl: string; durationSec: number; bpm: number | null } =>
-        t !== null
+      (
+        t
+      ): t is {
+        title: string;
+        artist: string;
+        audioUrl: string;
+        durationSec: number;
+        bpm: number | null;
+        mixInSec: number | undefined;
+        mixOutSec: number | undefined;
+        transitionBeatsOut: (8 | 16 | 32 | 64) | undefined;
+        transitionCurveOut: TransitionCurveType | undefined;
+      } => t !== null
     );
 
   if (cleanTracks.length === 0) {
@@ -396,7 +556,9 @@ export function startMp3ExportJob(options: {
   const normalizeLufs = Boolean(options.normalizeLufs);
   const validCoverUrl = validateCoverImageUrl(options.coverImageUrl);
   const id = crypto.randomUUID();
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-mp3-"));
+  ensureJobRootDir();
+  const tempDir = path.join(JOB_ROOT_DIR, id);
+  fs.mkdirSync(tempDir, { recursive: true });
   const filename = `${slugify(options.name)}-dj-set-final-320kbps.mp3`;
   const outPath = path.join(tempDir, filename);
 
@@ -414,6 +576,7 @@ export function startMp3ExportJob(options: {
   };
 
   jobs.set(id, job);
+  persistJobMeta(job);
 
   void (async () => {
     try {
@@ -461,6 +624,7 @@ export function startMp3ExportJob(options: {
         job.status = "analyzing";
         job.progress = 34;
         job.message = "Analyzing beatgrids, BPM & mix points...";
+        persistJobMeta(job);
         proAnalyses = await Promise.all(
           localFiles.map((file, i) =>
             analyzeAudioFileOnServer(file, cleanTracks[i].bpm, cleanTracks[i].durationSec)
@@ -470,6 +634,7 @@ export function startMp3ExportJob(options: {
 
       job.status = "encoding";
       job.progress = 44;
+      persistJobMeta(job);
       const optsDesc = [
         useProClub
           ? `Pro Club · ${transitionBeats} beats`
@@ -556,16 +721,20 @@ export function startMp3ExportJob(options: {
           const filterParts: string[] = [];
           for (let i = 0; i < localFiles.length; i++) {
             filterParts.push(
-              `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo${normFilter}[a${i}]`
+              `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a${i}]`
             );
           }
           let prevLabel = "a0";
           for (let i = 1; i < localFiles.length; i++) {
-            const outLabel = i === localFiles.length - 1 ? "outa" : `cf${i}`;
+            const isLast = i === localFiles.length - 1;
+            const outLabel = isLast && !normalizeLufs ? "outa" : `cf${i}`;
             filterParts.push(
               `[${prevLabel}][a${i}]acrossfade=d=${crossfade}:c1=qsin:c2=qsin[${outLabel}]`
             );
             prevLabel = outLabel;
+          }
+          if (normalizeLufs) {
+            filterParts.push(`[${prevLabel}]loudnorm=I=-14:TP=-1.0:LRA=11[outa]`);
           }
           args.push("-filter_complex", filterParts.join(";"), "-map", "[outa]");
         } else {
@@ -573,12 +742,14 @@ export function startMp3ExportJob(options: {
           const concatInputs: string[] = [];
           for (let i = 0; i < localFiles.length; i++) {
             normParts.push(
-              `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo${normFilter}[a${i}]`
+              `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a${i}]`
             );
             concatInputs.push(`[a${i}]`);
           }
-          const filterGraph = `${normParts.join(";")};${concatInputs.join("")}concat=n=${localFiles.length}:v=0:a=1[outa]`;
-          args.push("-filter_complex", filterGraph, "-map", "[outa]");
+          const concatTail = normalizeLufs
+            ? `${concatInputs.join("")}concat=n=${localFiles.length}:v=0:a=1[raw_out];[raw_out]loudnorm=I=-14:TP=-1.0:LRA=11[outa]`
+            : `${concatInputs.join("")}concat=n=${localFiles.length}:v=0:a=1[outa]`;
+          args.push("-filter_complex", `${normParts.join(";")};${concatTail}`, "-map", "[outa]");
         }
       }
 
@@ -600,10 +771,14 @@ export function startMp3ExportJob(options: {
       }
 
       args.push(
+        "-threads",
+        "0",
         "-c:a",
         "libmp3lame",
         "-b:a",
         "320k",
+        "-compression_level",
+        "7",
         "-ar",
         "44100",
         "-ac",
@@ -626,6 +801,7 @@ export function startMp3ExportJob(options: {
       job.status = "ready";
       job.progress = 100;
       job.message = `Ready (${(stat.size / (1024 * 1024)).toFixed(1)} MB · 320 kbps CBR)`;
+      persistJobMeta(job);
 
       for (const f of localFiles) {
         fs.promises.unlink(f).catch(() => {});
@@ -635,6 +811,7 @@ export function startMp3ExportJob(options: {
       job.status = "error";
       job.error = err?.message || "Failed to encode MP3 320 kbps set.";
       job.message = job.error ?? "Encoding failed.";
+      persistJobMeta(job);
     }
   })();
 

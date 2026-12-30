@@ -4,10 +4,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Compass,
   Copy,
   Download,
   ExternalLink,
   Link2,
+  ListOrdered,
   Loader2,
   Pause,
   Play,
@@ -18,6 +20,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Volume2,
@@ -33,6 +36,28 @@ import { ExportStudioModal, type Mp3ExportOptions } from "./components/ExportStu
 import { EqBandKnob } from "./components/EqBandKnob";
 import { FilterKnob } from "./components/FilterKnob";
 import { HarmonicBadge } from "./components/HarmonicBadge";
+import { GoogleDriveView } from "./components/GoogleDriveView";
+import { TransitionEditorModal } from "./components/TransitionEditorModal";
+import { HarmonicGuideModal } from "./components/HarmonicGuideModal";
+import { useI18n } from "./utils/i18n";
+import type { User } from "firebase/auth";
+import {
+  clearCachedAccessToken,
+  googleLogout,
+  googleSignIn,
+  initGoogleAuth,
+} from "./utils/googleAuth";
+import {
+  downloadDriveFileBlob,
+  DriveApiError,
+  ensureFlowStudioFolder,
+  uploadFileToDrive,
+  type DriveFile,
+} from "./utils/googleDrive";
+import {
+  pullStudioSnapshotFromDrive,
+  pushStudioSnapshotToDrive,
+} from "./utils/driveSync";
 import {
   exportSetOrderAsCsv,
   exportSetOrderAsCue,
@@ -40,21 +65,32 @@ import {
   exportSetOrderAsRekordboxXml,
   exportSetOrderAsText,
 } from "./utils/exportSetOrder";
-import { parseCamelotKey } from "./utils/camelot";
+import { getHarmonicMatch, parseCamelotKey } from "./utils/camelot";
+import { sortTracksHarmonically } from "./utils/harmonicSort";
 import {
   loadAllHotCues,
+  loadAllMixPoints,
   loadAllTrackUserMeta,
   loadCustomCrates,
+  loadDriveCrateTracks,
   loadSavedSets,
+  loadTransitionOverrides,
   PRESET_TRACK_TAGS,
   saveAllHotCues,
+  saveAllMixPoints,
   saveAllTrackUserMeta,
   saveCustomCrates,
+  saveDriveCrateTracks,
   saveSavedSets,
+  saveTransitionOverrides,
+  transitionPairKey,
   type CustomCrate,
+  type DriveCrateTrackRef,
   type HotCue,
   type SavedSet,
+  type TrackMixPoints,
   type TrackUserMeta,
+  type TransitionOverride,
 } from "./utils/djStorage";
 import {
   applyEqNodes,
@@ -144,7 +180,7 @@ function loadCustomIds(): string[] {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<"playlists" | "djdeck" | "sequence">("playlists");
+  const [activeTab, setActiveTab] = useState<"playlists" | "djdeck" | "sequence" | "drive">("playlists");
   const [playlists, setPlaylists] = useState<FlowPlaylist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>(DEFAULT_PLAYLIST_IDS[0]);
   const [loadingInitial, setLoadingInitial] = useState(true);
@@ -160,19 +196,41 @@ export default function App() {
   // Filtering & sorting
   const [searchQuery, setSearchQuery] = useState("");
   const [tagFilter, setTagFilter] = useState<string>("all");
-  const [sortMode, setSortMode] = useState<"session" | "original" | "plays" | "duration" | "bpm" | "key">("original");
+  const [sortMode, setSortMode] = useState<
+    "session" | "original" | "plays" | "duration" | "bpm" | "key" | "harmonic"
+  >("original");
   const [diffFilter, setDiffFilter] = useState<"all" | "shared" | "only">("all");
+  const [harmonicOnly, setHarmonicOnly] = useState(false);
+  const [harmonicKeyOverride, setHarmonicKeyOverride] = useState<string | null>(null);
+  const [highlightCompatible, setHighlightCompatible] = useState(false);
   const [expandedTrackId, setExpandedTrackId] = useState<string | null>(null);
 
   // Track DJ notes via Gemini
   const [trackNotes, setTrackNotes] = useState<Record<string, string>>({});
   const [noteLoadingId, setNoteLoadingId] = useState<string | null>(null);
 
+  const { lang, setLang, t } = useI18n();
   // Persisted DJ studio data
   const [hotCuesMap, setHotCuesMap] = useState<Record<string, HotCue[]>>(() => loadAllHotCues());
   const [userMeta, setUserMeta] = useState<Record<string, TrackUserMeta>>(() => loadAllTrackUserMeta());
   const [customCrates, setCustomCrates] = useState<CustomCrate[]>(() => loadCustomCrates());
   const [savedSets, setSavedSets] = useState<SavedSet[]>(() => loadSavedSets());
+  const [mixPointsMap, setMixPointsMap] = useState<Record<string, TrackMixPoints>>(() => loadAllMixPoints());
+  const [transitionOverrides, setTransitionOverrides] = useState<Record<string, TransitionOverride>>(
+    () => loadTransitionOverrides()
+  );
+  const [driveCrateTracks, setDriveCrateTracks] = useState<DriveCrateTrackRef[]>(
+    () => loadDriveCrateTracks()
+  );
+  const [transitionEditorTarget, setTransitionEditorTarget] = useState<{
+    title: string;
+    tracks: FlowTrack[];
+    initialIndex?: number;
+  } | null>(null);
+  const [showHarmonicGuide, setShowHarmonicGuide] = useState(false);
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
+  const driveBlobCacheRef = useRef<Map<string, string>>(new Map());
 
   // Custom crate modal & export studio modal
   const [showCreateCrate, setShowCreateCrate] = useState(false);
@@ -202,7 +260,16 @@ export default function App() {
 
   // MP3 320 kbps export job state
   const [mp3Job, setMp3Job] = useState<Mp3JobState | null>(null);
+  const [savingMp3ToDrive, setSavingMp3ToDrive] = useState(false);
   const triggeredDownloadJobRef = useRef<string | null>(null);
+
+  // Google Drive Auth state (in-memory token only)
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(true);
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [queue, setQueue] = useState<FlowTrack[]>([]);
   const [currentTrack, setCurrentTrack] = useState<FlowTrack | null>(null);
@@ -225,6 +292,97 @@ export default function App() {
       setNotice((curr) => (curr === message ? null : curr));
     }, 2800);
   }, []);
+
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth(
+      (signedInUser, accessToken) => {
+        setGoogleUser(signedInUser);
+        setGoogleAccessToken(accessToken);
+        setNeedsAuth(false);
+        setIsCheckingAuth(false);
+      },
+      () => {
+        setGoogleUser(null);
+        setGoogleAccessToken(null);
+        setNeedsAuth(true);
+        setIsCheckingAuth(false);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setIsLoggingIn(true);
+    setAuthNotice(null);
+    try {
+      const result = await googleSignIn();
+      setGoogleUser(result.user);
+      setGoogleAccessToken(result.accessToken);
+      setNeedsAuth(false);
+      showNotice("Connected to Google Drive.");
+    } catch (err: any) {
+      setAuthNotice(
+        err?.message || "Sign-in was cancelled or blocked. Please allow pop-ups and try again."
+      );
+    } finally {
+      setIsLoggingIn(false);
+    }
+  }, [showNotice]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    try {
+      await googleLogout();
+      setGoogleUser(null);
+      setGoogleAccessToken(null);
+      setNeedsAuth(true);
+      showNotice("Signed out of Google Drive.");
+    } catch {
+      showNotice("Could not sign out cleanly. Please try again.");
+    }
+  }, [showNotice]);
+
+  const handleGoogleAuthExpired = useCallback((message?: string) => {
+    clearCachedAccessToken();
+    setGoogleAccessToken(null);
+    setNeedsAuth(true);
+    setAuthNotice(message || "Your Google Drive session expired. Please sign in again.");
+  }, []);
+
+  const handleSaveMp3ToDrive = useCallback(
+    async (job: Mp3JobState) => {
+      if (!googleAccessToken || needsAuth) {
+        setActiveTab("drive");
+        showNotice("Sign in to Google Drive to save your exported MP3.");
+        return;
+      }
+      setSavingMp3ToDrive(true);
+      try {
+        const res = await fetch(`/api/export/mp3/${encodeURIComponent(job.jobId)}/download`);
+        if (!res.ok) throw new Error("Exported MP3 is no longer available on the server.");
+        const blob = await res.blob();
+        const folder = await ensureFlowStudioFolder(googleAccessToken);
+        await uploadFileToDrive({
+          accessToken: googleAccessToken,
+          blob,
+          name: job.filename,
+          mimeType: "audio/mpeg",
+          folderId: folder.id,
+          description: "Exported 320 kbps DJ mix from Flow Studio",
+        });
+        showNotice(`Saved "${job.filename}" to Google Drive / Flow Studio.`);
+      } catch (err: unknown) {
+        if (err instanceof DriveApiError && err.status === 401) {
+          handleGoogleAuthExpired(err.message);
+          setActiveTab("drive");
+          return;
+        }
+        showNotice(err instanceof Error ? err.message : "Could not save MP3 to Google Drive.");
+      } finally {
+        setSavingMp3ToDrive(false);
+      }
+    },
+    [googleAccessToken, handleGoogleAuthExpired, needsAuth, showNotice]
+  );
 
   const fetchPlaylistById = useCallback(async (id: string, refresh = false): Promise<FlowPlaylist> => {
     const res = await fetch(`/api/flowmusic/playlist/${encodeURIComponent(id)}${refresh ? "?refresh=1" : ""}`);
@@ -322,9 +480,59 @@ export default function App() {
     });
   }, [allUniqueTracks, customCrates]);
 
+  // Drive audio tracks surfaced as a searchable DJ Crate across the whole app
+  const driveCrateFileIds = useMemo(
+    () => new Set(driveCrateTracks.map((d) => d.driveFileId)),
+    [driveCrateTracks]
+  );
+
+  const driveLibraryPlaylist = useMemo<FlowPlaylist | null>(() => {
+    if (driveCrateTracks.length === 0) return null;
+    const tracks: FlowTrack[] = driveCrateTracks.map((d) => ({
+      id: `gdrive-${d.driveFileId}`,
+      orderNumber: null,
+      title: d.name.replace(/\.[^.]+$/, "") || d.name,
+      artist: "Google Drive",
+      durationSec: 0,
+      duration: "—",
+      bpm: d.bpm ?? null,
+      musicalKey: d.musicalKey ?? null,
+      genre: "Drive Audio",
+      description: `Google Drive audio (${d.name})`,
+      soundPrompt: null,
+      audioUrl: driveBlobCacheRef.current.get(d.driveFileId) ?? null,
+      wavUrl: d.mimeType.includes("wav") ? driveBlobCacheRef.current.get(d.driveFileId) ?? null : null,
+      imageUrl: null,
+      playCount: 0,
+      favoriteCount: 0,
+      createdAt: d.modifiedTime ?? null,
+      opType: null,
+      flowUrl: d.webViewLink || "https://drive.google.com",
+      hasVocals: false,
+    }));
+    return {
+      id: "gdrive-library-crate",
+      name: "Google Drive Crate",
+      description: "Audio tracks imported from your Google Drive for searching, tagging, and deck mixing.",
+      creator: "Google Drive",
+      privacy: "local",
+      createdAt: null,
+      numSongs: tracks.length,
+      totalDurationSec: 0,
+      avgBpm: null,
+      previewImageUrls: [],
+      sourceUrl: "https://drive.google.com",
+      tracks,
+    };
+  }, [driveCrateTracks]);
+
   const combinedPlaylists = useMemo(
-    () => [...playlists, ...cratePlaylists],
-    [playlists, cratePlaylists]
+    () => [
+      ...playlists,
+      ...(driveLibraryPlaylist ? [driveLibraryPlaylist] : []),
+      ...cratePlaylists,
+    ],
+    [playlists, driveLibraryPlaylist, cratePlaylists]
   );
 
   const selectedPlaylist = useMemo(
@@ -364,6 +572,21 @@ export default function App() {
       list = list.filter((t) => (userMeta[t.id]?.tags ?? []).includes(tagFilter));
     }
 
+    const activeRefKey = harmonicKeyOverride ?? currentTrack?.musicalKey;
+    if (harmonicOnly && activeRefKey && parseCamelotKey(activeRefKey)) {
+      list = list.filter((t) => {
+        if (!harmonicKeyOverride && t.id === currentTrack?.id) return true;
+        const match = getHarmonicMatch(activeRefKey, t.musicalKey);
+        if (!match) return false;
+        return (
+          match.relation === "exact" ||
+          match.relation === "relative" ||
+          match.relation === "adjacent-up" ||
+          match.relation === "adjacent-down"
+        );
+      });
+    }
+
     const q = searchQuery.trim().toLowerCase();
     if (q) {
       list = list.filter((t) => {
@@ -401,10 +624,23 @@ export default function App() {
         if (!cb) return -1;
         return ca.number !== cb.number ? ca.number - cb.number : ca.letter.localeCompare(cb.letter);
       });
+    } else if (sortMode === "harmonic") {
+      return sortTracksHarmonically(list, currentTrack).ordered;
     }
 
     return list;
-  }, [selectedPlaylist, comparisonTrackIds, diffFilter, tagFilter, userMeta, searchQuery, sortMode]);
+  }, [
+    selectedPlaylist,
+    comparisonTrackIds,
+    diffFilter,
+    tagFilter,
+    harmonicOnly,
+    harmonicKeyOverride,
+    currentTrack,
+    userMeta,
+    searchQuery,
+    sortMode,
+  ]);
 
   const diffCounts = useMemo(() => {
     if (!selectedPlaylist || !comparisonTrackIds) return { all: 0, shared: 0, only: 0 };
@@ -583,12 +819,41 @@ export default function App() {
     }
   };
 
+  const resolveTrackAudio = useCallback(
+    async (track: FlowTrack): Promise<FlowTrack> => {
+      if (!track.id.startsWith("gdrive-") || track.audioUrl) return track;
+      if (!googleAccessToken || needsAuth) {
+        setActiveTab("drive");
+        throw new Error("Sign in to Google Drive to stream this Drive crate track.");
+      }
+      const fileId = track.id.slice("gdrive-".length);
+      let blobUrl = driveBlobCacheRef.current.get(fileId);
+      if (!blobUrl) {
+        const blob = await downloadDriveFileBlob(googleAccessToken, fileId);
+        blobUrl = URL.createObjectURL(blob);
+        driveBlobCacheRef.current.set(fileId, blobUrl);
+      }
+      return { ...track, audioUrl: blobUrl };
+    },
+    [googleAccessToken, needsAuth]
+  );
+
   const playTrack = async (track: FlowTrack, nextQueue?: FlowTrack[]) => {
     setPlaybackError(null);
-    if (!track.audioUrl) {
+    let playable = track;
+    if (track.id.startsWith("gdrive-") && !track.audioUrl) {
+      try {
+        playable = await resolveTrackAudio(track);
+      } catch (err: any) {
+        setPlaybackError(err?.message || "Connect Google Drive to play this track.");
+        return;
+      }
+    }
+    if (!playable.audioUrl) {
       setPlaybackError("This clip does not have a public audio stream.");
       return;
     }
+    track = playable;
 
     if (nextQueue) setQueue(nextQueue);
 
@@ -689,6 +954,30 @@ export default function App() {
     const idx = currentTrack ? activeQueue.findIndex((t) => t.id === currentTrack.id) : 0;
     const prev = activeQueue[(idx - 1 + activeQueue.length) % activeQueue.length];
     playTrack(prev);
+  };
+
+  const handleAutoSortQueue = () => {
+    const source = queue.length > 1 ? queue : visibleTracks;
+    if (source.length < 2) {
+      showNotice(
+        lang === "es"
+          ? "Necesitas al menos 2 tracks en cola para auto-ordenar."
+          : "Load at least 2 tracks into the queue to auto-sort."
+      );
+      return;
+    }
+    const { ordered, smoothTransitions, totalTransitions, smoothPct } = sortTracksHarmonically(
+      source,
+      currentTrack
+    );
+    setIsShuffle(false);
+    setQueue(ordered);
+    setSortMode("harmonic");
+    showNotice(
+      lang === "es"
+        ? `Cola ordenada por Camelot + BPM (${smoothTransitions}/${totalTransitions} transiciones fluidas · ${smoothPct}%).`
+        : `Queue auto-sorted by Camelot + BPM (${smoothTransitions}/${totalTransitions} smooth transitions · ${smoothPct}%).`
+    );
   };
 
   const handleRefreshPlaylist = async (id: string) => {
@@ -920,13 +1209,22 @@ export default function App() {
             crossfadeSec: options.crossfadeSec,
             normalizeLufs: options.normalizeLufs,
             coverImageUrl,
-            tracks: playable.map((t) => ({
-              title: t.title,
-              artist: t.artist,
-              audioUrl: t.audioUrl,
-              durationSec: t.durationSec,
-              bpm: t.bpm,
-            })),
+            tracks: playable.map((t, idx) => {
+              const nextTrack = playable[idx + 1];
+              const mp = mixPointsMap[t.id];
+              const ov = nextTrack ? transitionOverrides[transitionPairKey(t.id, nextTrack.id)] : undefined;
+              return {
+                title: t.title,
+                artist: t.artist,
+                audioUrl: t.audioUrl,
+                durationSec: t.durationSec,
+                bpm: t.bpm,
+                mixInSec: mp?.mixInSec,
+                mixOutSec: mp?.mixOutSec,
+                transitionBeatsOut: ov?.beats,
+                transitionCurveOut: ov?.curve,
+              };
+            }),
           }),
         });
         const data = await res.json();
@@ -944,16 +1242,189 @@ export default function App() {
         showNotice(err?.message || "Could not start MP3 320 kbps export.");
       }
     },
-    [mp3Job, showNotice]
+    [mixPointsMap, mp3Job, showNotice, transitionOverrides]
   );
 
-  const handleSendToDeck = (track: FlowTrack, deck: "A" | "B") => {
+  const handleUpdateMixPoints = useCallback((trackId: string, points: TrackMixPoints) => {
+    setMixPointsMap((prev) => {
+      const next = { ...prev, [trackId]: points };
+      saveAllMixPoints(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateTransitionOverride = useCallback(
+    (pairKey: string, override: TransitionOverride) => {
+      setTransitionOverrides((prev) => {
+        const next = { ...prev, [pairKey]: override };
+        saveTransitionOverrides(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleToggleDriveCrateTrack = useCallback(
+    (file: DriveFile) => {
+      setDriveCrateTracks((prev) => {
+        const exists = prev.some((d) => d.driveFileId === file.id);
+        const next = exists
+          ? prev.filter((d) => d.driveFileId !== file.id)
+          : [
+              ...prev,
+              {
+                driveFileId: file.id,
+                name: file.name,
+                mimeType: file.mimeType,
+                size: file.size,
+                modifiedTime: file.modifiedTime,
+                webViewLink: file.webViewLink,
+              },
+            ];
+        saveDriveCrateTracks(next);
+        showNotice(
+          exists
+            ? `Removed "${file.name}" from Google Drive Crate.`
+            : `Added "${file.name}" to Google Drive Crate.`
+        );
+        return next;
+      });
+    },
+    [showNotice]
+  );
+
+  const handleImportFolderAudioToCrate = useCallback(
+    (files: DriveFile[]) => {
+      let addedCount = 0;
+      setDriveCrateTracks((prev) => {
+        const seen = new Set(prev.map((d) => d.driveFileId));
+        const next = [...prev];
+        for (const f of files) {
+          if (seen.has(f.id)) continue;
+          seen.add(f.id);
+          addedCount++;
+          next.push({
+            driveFileId: f.id,
+            name: f.name,
+            mimeType: f.mimeType,
+            size: f.size,
+            modifiedTime: f.modifiedTime,
+            webViewLink: f.webViewLink,
+          });
+        }
+        saveDriveCrateTracks(next);
+        return next;
+      });
+      showNotice(
+        addedCount > 0
+          ? `Imported ${addedCount} audio track(s) into Google Drive Crate.`
+          : "All audio files from this folder are already in your crate."
+      );
+    },
+    [showNotice]
+  );
+
+  const handlePushCloudSync = useCallback(async () => {
+    if (!googleAccessToken || needsAuth) {
+      setActiveTab("drive");
+      showNotice("Sign in to Google Drive first.");
+      return;
+    }
+    setSyncingCloud(true);
+    try {
+      const updatedAt = new Date().toISOString();
+      await pushStudioSnapshotToDrive(googleAccessToken, {
+        version: 1,
+        updatedAt,
+        hotCuesMap,
+        userMeta,
+        customCrates,
+        savedSets,
+        mixPointsMap,
+        transitionOverrides,
+        driveCrateTracks,
+      });
+      setLastCloudSyncAt(updatedAt);
+      showNotice("Synced crates, sets, Hot Cues, mix points & notes to Google Drive.");
+    } catch (err: unknown) {
+      if (err instanceof DriveApiError && err.status === 401) {
+        handleGoogleAuthExpired(err.message);
+        return;
+      }
+      showNotice(err instanceof Error ? err.message : "Cloud sync failed.");
+    } finally {
+      setSyncingCloud(false);
+    }
+  }, [
+    customCrates,
+    driveCrateTracks,
+    googleAccessToken,
+    handleGoogleAuthExpired,
+    hotCuesMap,
+    mixPointsMap,
+    needsAuth,
+    savedSets,
+    showNotice,
+    transitionOverrides,
+    userMeta,
+  ]);
+
+  const handlePullCloudSync = useCallback(async () => {
+    if (!googleAccessToken || needsAuth) {
+      setActiveTab("drive");
+      showNotice("Sign in to Google Drive first.");
+      return;
+    }
+    setSyncingCloud(true);
+    try {
+      const snap = await pullStudioSnapshotFromDrive(googleAccessToken);
+      if (!snap) {
+        showNotice("No saved studio sync file found in Google Drive yet.");
+        return;
+      }
+      setHotCuesMap(snap.hotCuesMap ?? {});
+      saveAllHotCues(snap.hotCuesMap ?? {});
+      setUserMeta(snap.userMeta ?? {});
+      saveAllTrackUserMeta(snap.userMeta ?? {});
+      setCustomCrates(snap.customCrates ?? []);
+      saveCustomCrates(snap.customCrates ?? []);
+      setSavedSets(snap.savedSets ?? []);
+      saveSavedSets(snap.savedSets ?? []);
+      setMixPointsMap(snap.mixPointsMap ?? {});
+      saveAllMixPoints(snap.mixPointsMap ?? {});
+      setTransitionOverrides(snap.transitionOverrides ?? {});
+      saveTransitionOverrides(snap.transitionOverrides ?? {});
+      setDriveCrateTracks(snap.driveCrateTracks ?? []);
+      saveDriveCrateTracks(snap.driveCrateTracks ?? []);
+      setLastCloudSyncAt(snap.updatedAt);
+      showNotice("Restored studio data from Google Drive.");
+    } catch (err: unknown) {
+      if (err instanceof DriveApiError && err.status === 401) {
+        handleGoogleAuthExpired(err.message);
+        return;
+      }
+      showNotice(err instanceof Error ? err.message : "Could not restore from Google Drive.");
+    } finally {
+      setSyncingCloud(false);
+    }
+  }, [googleAccessToken, handleGoogleAuthExpired, needsAuth, showNotice]);
+
+  const handleSendToDeck = async (track: FlowTrack, deck: "A" | "B") => {
+    let resolved = track;
+    if (track.id.startsWith("gdrive-") && !track.audioUrl) {
+      try {
+        resolved = await resolveTrackAudio(track);
+      } catch (err: any) {
+        showNotice(err?.message || "Connect Google Drive to load this track.");
+        return;
+      }
+    }
     if (deck === "A") {
-      setDeckATrack(track);
-      showNotice(`Loaded "${track.title}" to Deck A.`);
+      setDeckATrack(resolved);
+      showNotice(`Loaded "${resolved.title}" to Deck A.`);
     } else {
-      setDeckBTrack(track);
-      showNotice(`Loaded "${track.title}" to Deck B.`);
+      setDeckBTrack(resolved);
+      showNotice(`Loaded "${resolved.title}" to Deck B.`);
     }
     setActiveTab("djdeck");
   };
@@ -1006,9 +1477,10 @@ export default function App() {
         <nav className="flex items-center gap-6 text-sm">
           {(
             [
-              { id: "playlists", label: "Playlists" },
-              { id: "djdeck", label: "DJ Deck" },
-              { id: "sequence", label: "Set Order" },
+              { id: "playlists", label: t("navPlaylists") },
+              { id: "djdeck", label: t("navDjDeck") },
+              { id: "sequence", label: t("navSetOrder") },
+              { id: "drive", label: t("navDrive") },
             ] as const
           ).map((item) => {
             const active = activeTab === item.id;
@@ -1028,16 +1500,38 @@ export default function App() {
           })}
         </nav>
 
-        <button
-          onClick={() => {
-            setImportError(null);
-            setShowImport(true);
-          }}
-          className="px-4 py-2 rounded-lg bg-zinc-100 text-zinc-950 text-xs font-semibold hover:bg-white transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
-        >
-          <Link2 className="w-3.5 h-3.5" />
-          Import Link
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="inline-flex items-center rounded-lg border border-white/10 bg-[#131317] p-0.5 text-[11px] font-mono">
+            <button
+              type="button"
+              onClick={() => setLang("en")}
+              className={`px-2 py-1 rounded transition-colors ${
+                lang === "en" ? "bg-zinc-100 text-zinc-950 font-semibold" : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang("es")}
+              className={`px-2 py-1 rounded transition-colors ${
+                lang === "es" ? "bg-zinc-100 text-zinc-950 font-semibold" : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              ES
+            </button>
+          </div>
+          <button
+            onClick={() => {
+              setImportError(null);
+              setShowImport(true);
+            }}
+            className="px-4 py-2 rounded-lg bg-zinc-100 text-zinc-950 text-xs font-semibold hover:bg-white transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            {t("importLink")}
+          </button>
+        </div>
       </header>
 
       {/* Main Content */}
@@ -1322,13 +1816,76 @@ export default function App() {
                     )}
                   </div>
 
+                  <button
+                    type="button"
+                    disabled={visibleTracks.length < 2}
+                    onClick={() =>
+                      setTransitionEditorTarget({
+                        title: selectedPlaylist.name,
+                        tracks: visibleTracks,
+                        initialIndex: 0,
+                      })
+                    }
+                    className="px-3.5 py-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15 transition-colors text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-40"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    {t("editTransitions")}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowHarmonicGuide(true)}
+                    className="px-3.5 py-2.5 rounded-lg border border-white/15 text-zinc-200 hover:bg-white/5 transition-colors text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    {t("harmonicGuide")}
+                  </button>
+
+                  {(() => {
+                    const hlCamelot = parseCamelotKey(
+                      harmonicKeyOverride ?? currentTrack?.musicalKey
+                    );
+                    const hlActive = highlightCompatible && Boolean(hlCamelot);
+                    return (
+                      <button
+                        type="button"
+                        disabled={!hlCamelot}
+                        aria-pressed={hlActive}
+                        onClick={() => setHighlightCompatible((v) => !v)}
+                        title={
+                          hlCamelot
+                            ? lang === "es"
+                              ? `Resaltar tracks compatibles con ${hlCamelot.code} (igual, relativa, ±1)`
+                              : `Highlight tracks compatible with ${hlCamelot.code} (match, relative, ±1)`
+                            : lang === "es"
+                              ? "Reproduce un track con tonalidad Camelot o elige una clave en la Matriz"
+                              : "Play a track with a Camelot key or pick one in the Camelot Matrix"
+                        }
+                        className={`px-3.5 py-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                          hlActive
+                            ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/20"
+                            : "border-white/15 text-zinc-200 hover:bg-white/5"
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                        {hlActive && hlCamelot
+                          ? lang === "es"
+                            ? `Resaltar: ${hlCamelot.code}`
+                            : `Highlight: ${hlCamelot.code}`
+                          : lang === "es"
+                            ? "Resaltar Compatibles"
+                            : "Highlight Keys"}
+                      </button>
+                    );
+                  })()}
+
                   <a
                     href={selectedPlaylist.sourceUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="px-3 py-2.5 text-zinc-400 hover:text-zinc-100 transition-colors text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
-                    Open on Flow Music
+                    {t("openOnFlow")}
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 </div>
@@ -1394,6 +1951,54 @@ export default function App() {
                   ))}
                 </select>
 
+                {(() => {
+                  const activeCamelot = parseCamelotKey(
+                    harmonicKeyOverride ?? currentTrack?.musicalKey
+                  );
+                  const isActive = harmonicOnly && Boolean(activeCamelot);
+                  return (
+                    <button
+                      type="button"
+                      disabled={!activeCamelot}
+                      onClick={() => {
+                        if (isActive) {
+                          setHarmonicOnly(false);
+                          setHarmonicKeyOverride(null);
+                        } else {
+                          setHarmonicOnly(true);
+                        }
+                      }}
+                      title={
+                        activeCamelot
+                          ? lang === "es"
+                            ? `Mostrar solo tracks armónicamente compatibles con ${activeCamelot.code} (igual, relativa, ±1)`
+                            : `Show only tracks harmonically compatible with ${activeCamelot.code} (match, relative, ±1)`
+                          : lang === "es"
+                            ? "Reproduce un track con tonalidad Camelot o elige una clave en la Matriz Camelot"
+                            : "Play a track with a Camelot key or pick a key in the Camelot Matrix"
+                      }
+                      aria-pressed={isActive}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                        isActive
+                          ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/20"
+                          : "border-white/10 bg-[#131317] text-zinc-300 hover:bg-white/5 hover:text-zinc-100"
+                      }`}
+                    >
+                      <Compass className="w-3.5 h-3.5 shrink-0" />
+                      {activeCamelot
+                        ? lang === "es"
+                          ? `Compatible: ${activeCamelot.code}`
+                          : `In Key: ${activeCamelot.code}`
+                        : lang === "es"
+                          ? "En Tono"
+                          : "In Key"}
+                      {isActive && harmonicKeyOverride && (
+                        <X className="w-3 h-3 ml-0.5 opacity-75" />
+                      )}
+                    </button>
+                  );
+                })()}
+
                 <select
                   value={sortMode}
                   onChange={(e) => setSortMode(e.target.value as typeof sortMode)}
@@ -1402,6 +2007,7 @@ export default function App() {
                 >
                   <option value="session">Sort: Track Number</option>
                   <option value="original">Sort: Flow Order</option>
+                  <option value="harmonic">Sort: Harmonic + BPM</option>
                   <option value="bpm">Sort: BPM</option>
                   <option value="key">Sort: Camelot Key</option>
                   <option value="plays">Sort: Most Played</option>
@@ -1425,11 +2031,14 @@ export default function App() {
                 {visibleTracks.length === 0 ? (
                   <div className="py-16 text-center text-sm text-zinc-500">
                     No tracks match this filter.
-                    {(searchQuery || diffFilter !== "all") && (
+                    {(searchQuery || diffFilter !== "all" || tagFilter !== "all" || harmonicOnly || harmonicKeyOverride) && (
                       <button
                         onClick={() => {
                           setSearchQuery("");
                           setDiffFilter("all");
+                          setTagFilter("all");
+                          setHarmonicOnly(false);
+                          setHarmonicKeyOverride(null);
                         }}
                         className="ml-2 text-zinc-200 underline underline-offset-4 hover:text-white"
                       >
@@ -1443,9 +2052,29 @@ export default function App() {
                       const isCurrent = currentTrack?.id === track.id;
                       const isExpanded = expandedTrackId === track.id;
                       const onlyInThisList = Boolean(comparisonTrackIds && !comparisonTrackIds.has(track.id));
+                      const activeRefKey = harmonicKeyOverride ?? currentTrack?.musicalKey;
+                      const hlEnabled = highlightCompatible && Boolean(parseCamelotKey(activeRefKey));
+                      const hlMatch = hlEnabled ? getHarmonicMatch(activeRefKey, track.musicalKey) : null;
+                      const isRefRow = isCurrent || (Boolean(harmonicKeyOverride) && hlMatch?.relation === "exact");
+
+                      let rowHighlightClass = isCurrent ? "bg-white/[0.04]" : "";
+                      if (hlEnabled) {
+                        if (hlMatch?.relation === "exact") {
+                          rowHighlightClass = "border-l-2 border-emerald-400 bg-emerald-500/[0.09]";
+                        } else if (hlMatch?.relation === "relative") {
+                          rowHighlightClass = "border-l-2 border-sky-400 bg-sky-500/[0.08]";
+                        } else if (
+                          hlMatch?.relation === "adjacent-up" ||
+                          hlMatch?.relation === "adjacent-down"
+                        ) {
+                          rowHighlightClass = "border-l-2 border-amber-400 bg-amber-500/[0.07]";
+                        } else {
+                          rowHighlightClass = "border-l-2 border-transparent opacity-40 hover:opacity-100 transition-opacity";
+                        }
+                      }
 
                       return (
-                        <div key={track.id} className={isCurrent ? "bg-white/[0.04]" : ""}>
+                        <div key={track.id} className={rowHighlightClass}>
                           <div
                             onClick={() => playTrack(track, visibleTracks)}
                             className="grid grid-cols-12 gap-3 px-3 py-3 items-center hover:bg-white/[0.04] transition-colors cursor-pointer group"
@@ -1475,9 +2104,9 @@ export default function App() {
                                   {track.musicalKey && (
                                     <HarmonicBadge
                                       trackKey={track.musicalKey}
-                                      referenceKey={currentTrack?.musicalKey}
-                                      isReference={isCurrent}
-                                      showRelation={!isCurrent && Boolean(currentTrack?.musicalKey)}
+                                      referenceKey={activeRefKey}
+                                      isReference={!harmonicKeyOverride && isRefRow}
+                                      showRelation={!isRefRow && Boolean(activeRefKey)}
                                     />
                                   )}
                                   {onlyInThisList && comparisonPlaylist && (
@@ -1681,8 +2310,9 @@ export default function App() {
             onSelectDeckA={setDeckATrack}
             onSelectDeckB={setDeckBTrack}
             onPauseGlobalPlayer={pauseGlobalPlayer}
+            onOpenHarmonicGuide={() => setShowHarmonicGuide(true)}
           />
-        ) : (
+        ) : activeTab === "sequence" ? (
           <SetOrderView
             playlist={selectedPlaylist}
             allTracks={allUniqueTracks}
@@ -1696,6 +2326,34 @@ export default function App() {
             onPlayTrack={playTrack}
             onSendToDeckB={(t) => handleSendToDeck(t, "B")}
             onOpenMp3Export={(pl, tracks) => setExportModalTarget({ playlist: pl, tracks })}
+            onOpenTransitionEditor={(title, tracks, initialIndex) =>
+              setTransitionEditorTarget({ title, tracks, initialIndex })
+            }
+            onOpenHarmonicGuide={() => setShowHarmonicGuide(true)}
+            onNotice={showNotice}
+          />
+        ) : (
+          <GoogleDriveView
+            user={googleUser}
+            accessToken={googleAccessToken}
+            isCheckingAuth={isCheckingAuth}
+            needsAuth={needsAuth}
+            isLoggingIn={isLoggingIn}
+            authNotice={authNotice}
+            activePlaylist={selectedPlaylist}
+            hotCuesMap={hotCuesMap}
+            driveCrateFileIds={driveCrateFileIds}
+            syncingCloud={syncingCloud}
+            lastCloudSyncAt={lastCloudSyncAt}
+            onToggleDriveCrateTrack={handleToggleDriveCrateTrack}
+            onImportFolderAudioToCrate={handleImportFolderAudioToCrate}
+            onPushCloudSync={handlePushCloudSync}
+            onPullCloudSync={handlePullCloudSync}
+            onSignIn={handleGoogleSignIn}
+            onSignOut={handleGoogleSignOut}
+            onAuthExpired={handleGoogleAuthExpired}
+            onPlayDriveTrack={(track) => playTrack(track, [track])}
+            onSendDriveTrackToDeck={(track, deck) => handleSendToDeck(track, deck)}
             onNotice={showNotice}
           />
         )}
@@ -1753,6 +2411,42 @@ export default function App() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Pro Mix Transition Editor & Preview Modal */}
+      {transitionEditorTarget && (
+        <TransitionEditorModal
+          title={transitionEditorTarget.title}
+          tracks={transitionEditorTarget.tracks}
+          initialIndex={transitionEditorTarget.initialIndex}
+          mixPointsMap={mixPointsMap}
+          transitionOverrides={transitionOverrides}
+          onUpdateMixPoints={handleUpdateMixPoints}
+          onUpdateTransitionOverride={handleUpdateTransitionOverride}
+          onClose={() => setTransitionEditorTarget(null)}
+        />
+      )}
+
+      {/* Camelot Wheel & Grid Matrix Harmonic Filter Modal */}
+      {showHarmonicGuide && (
+        <HarmonicGuideModal
+          initialKey={
+            harmonicKeyOverride ??
+            (activeTab === "djdeck"
+              ? (deckATrack?.musicalKey ?? currentTrack?.musicalKey)
+              : (currentTrack?.musicalKey ??
+                selectedPlaylist?.tracks.find((tr) => tr.musicalKey)?.musicalKey))
+          }
+          secondaryKey={activeTab === "djdeck" ? deckBTrack?.musicalKey : null}
+          tracks={selectedPlaylist?.tracks ?? allUniqueTracks}
+          onPlayTrack={playTrack}
+          onFilterPlaylistByKey={(camelotCode) => {
+            setHarmonicKeyOverride(camelotCode);
+            setHarmonicOnly(true);
+            setActiveTab("playlists");
+          }}
+          onClose={() => setShowHarmonicGuide(false)}
+        />
       )}
 
       {/* MP3 320 kbps Export Studio Modal */}
@@ -1892,7 +2586,15 @@ export default function App() {
           </div>
 
           {mp3Job.status === "ready" && (
-            <div className="flex items-center justify-end gap-2 pt-0.5">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={savingMp3ToDrive}
+                onClick={() => handleSaveMp3ToDrive(mp3Job)}
+                className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px] font-medium hover:bg-amber-500/15 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                {savingMp3ToDrive ? "Saving..." : "Save to Drive"}
+              </button>
               <a
                 href={`/api/export/mp3/${encodeURIComponent(mp3Job.jobId)}/cue`}
                 download={mp3Job.filename.replace(/\.mp3$/i, ".cue")}
@@ -1937,6 +2639,23 @@ export default function App() {
           {/* Transport + Scrubber */}
           <div className="flex-1 w-full min-w-0 flex flex-col gap-1.5">
             <div className="flex items-center justify-center gap-5">
+              <button
+                type="button"
+                onClick={handleAutoSortQueue}
+                title={
+                  lang === "es"
+                    ? "Auto-ordenar cola por clave Camelot y proximidad de BPM"
+                    : "Auto-sort upcoming queue by Camelot key & BPM proximity"
+                }
+                aria-label="Auto-sort queue harmonically"
+                className={`transition-colors ${
+                  sortMode === "harmonic"
+                    ? "text-emerald-400"
+                    : "text-zinc-500 hover:text-zinc-200"
+                }`}
+              >
+                <ListOrdered className="w-3.5 h-3.5" />
+              </button>
               <button
                 onClick={() => setIsShuffle((v) => !v)}
                 aria-label="Toggle shuffle"

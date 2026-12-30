@@ -3,18 +3,23 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
+  Compass,
   Download,
   GripVertical,
+  ListOrdered,
   Play,
   Plus,
   Save,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import type { FlowPlaylist, FlowTrack, SequenceResult } from "../types";
+import { useI18n } from "../utils/i18n";
 import type { HotCue, SavedSet, TrackUserMeta } from "../utils/djStorage";
 import { getNextTrackRecommendations } from "../utils/recommendations";
+import { sortTracksHarmonically } from "../utils/harmonicSort";
 import {
   exportSetOrderAsCsv,
   exportSetOrderAsCue,
@@ -39,8 +44,101 @@ interface SetOrderViewProps {
   onPlayTrack: (track: FlowTrack, queue: FlowTrack[]) => void;
   onSendToDeckB: (track: FlowTrack) => void;
   onOpenMp3Export: (playlist: FlowPlaylist, tracks: FlowTrack[]) => void;
+  onOpenTransitionEditor: (title: string, tracks: FlowTrack[], initialIndex?: number) => void;
+  onOpenHarmonicGuide: () => void;
   onNotice: (message: string) => void;
 }
+
+interface SetTemplate {
+  id: string;
+  label: { en: string; es: string };
+  meta: { en: string; es: string };
+  prompt: { en: string; es: string };
+  curve: string; // SVG polyline points in 0..48 x 0..16 viewBox
+}
+
+const SET_TEMPLATES: SetTemplate[] = [
+  {
+    id: "club-arc",
+    label: { en: "Club Progression", es: "Progresión Club" },
+    meta: { en: "Build → Peak → Dub", es: "Build → Peak → Dub" },
+    prompt: {
+      en: "Build a smooth 125–126 BPM club progression: minimal opening, hypnotic groove build, peak warehouse pressure, and dub afterhours close.",
+      es: "Construye una progresión club fluida a 125–126 BPM: apertura minimal, build hipnótico de groove, presión peak warehouse y cierre dub afterhours.",
+    },
+    curve: "0,13 10,11 20,7 30,2 38,5 48,11",
+  },
+  {
+    id: "warmup",
+    label: { en: "Warm-Up Opener", es: "Apertura Warm-Up" },
+    meta: { en: "Low pressure, gradual", es: "Baja presión, gradual" },
+    prompt: {
+      en: "Craft a patient warm-up opening set: start with spacious, deep minimal grooves and gradually tighten percussion and warmth without hitting peak drops.",
+      es: "Diseña un warm-up paciente: comienza con grooves deep minimal espaciosos y aumenta gradualmente la percusión y calidez sin caer en drops agresivos.",
+    },
+    curve: "0,14 14,13 28,10 40,8 48,7",
+  },
+  {
+    id: "peak-hour",
+    label: { en: "Peak Hour Driver", es: "Peak Hour Intenso" },
+    meta: { en: "High tension, acid/tech", es: "Alta tensión, acid/tech" },
+    prompt: {
+      en: "Sequence a relentless peak-hour warehouse set: ramp quickly into driving basslines, tight energy retention, acid/hypnotic pressure, and maximum dancefloor impact.",
+      es: "Secuencia un set peak-hour imparable: sube rápido hacia bajos potentes, tensión constante, presión acid/hipnótica y máximo impacto en pista.",
+    },
+    curve: "0,9 8,4 18,3 28,2 38,2 48,4",
+  },
+  {
+    id: "harmonic-lock",
+    label: { en: "Harmonic Journey", es: "Viaje Armónico" },
+    meta: { en: "Strict Camelot ±1 / Rel", es: "Camelot estricto ±1 / Rel" },
+    prompt: {
+      en: "Prioritize strict Camelot wheel harmonic continuity (+1/-1 or relative A↔B moves) over dramatic energy jumps, creating seamless, musical, long-blend transitions.",
+      es: "Prioriza continuidad armónica estricta en la rueda Camelot (+1/-1 o relativa A↔B) por encima de saltos bruscos de energía para mezclas largas y musicales.",
+    },
+    curve: "0,11 10,10 20,8 30,6 40,5 48,6",
+  },
+  {
+    id: "afterhours",
+    label: { en: "Afterhours Hypnotic", es: "Afterhours Hipnótico" },
+    meta: { en: "Dubby, deep & looping", es: "Dub, profundo y hipnótico" },
+    prompt: {
+      en: "Create a hypnotic late-night afterhours flow: deep rolling basslines, dubbed-out atmospheres, subtle rhythmic shifts, and slow tension release.",
+      es: "Crea un flujo hipnótico de afterhours: bajos profundos y continuos, atmósferas dub, cambios rítmicos sutiles y liberación lenta de tensión.",
+    },
+    curve: "0,6 12,7 24,9 36,11 48,13",
+  },
+  {
+    id: "vinyl-roller",
+    label: { en: "Steady Groove Roller", es: "Groove Continuo" },
+    meta: { en: "Flat locked pocket", es: "Bolsillo constante" },
+    prompt: {
+      en: "Lock into a steady, hypnotic vinyl-style rolling groove with consistent tempo and percussion energy—favor clean intros/outros and smooth track-to-track blends.",
+      es: "Mantén un groove continuo estilo vinilo con tempo y percusión constantes, priorizando intros/outros limpios y transiciones muy fluidas.",
+    },
+    curve: "0,8 12,7 24,8 36,7 48,8",
+  },
+  {
+    id: "rollercoaster",
+    label: { en: "Dynamic Rollercoaster", es: "Montaña Rusa" },
+    meta: { en: "Peaks & crowd resets", es: "Picos y respiros" },
+    prompt: {
+      en: "Build alternating waves of high energy and atmospheric breakdowns so the crowd gets breathing room before each bigger drop.",
+      es: "Construye olas alternadas de alta energía y breaks atmosféricos para dar respiro a la pista antes de cada subida más fuerte.",
+    },
+    curve: "0,12 8,5 16,11 26,3 34,10 42,2 48,8",
+  },
+  {
+    id: "sunrise-close",
+    label: { en: "Sunrise Closer", es: "Cierre Amanecer" },
+    meta: { en: "Melodic wind-down", es: "Bajada melódica" },
+    prompt: {
+      en: "Wind down from driving peak energy into warm melodic chords, emotional breakdowns, and spacious percussive tails ideal for sunrise closing.",
+      es: "Baja desde la energía pico hacia acordes melódicos cálidos, breaks emotivos y colas percusivas espaciosas ideales para cerrar al amanecer.",
+    },
+    curve: "0,3 10,4 22,7 34,11 48,14",
+  },
+];
 
 function formatCumulative(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -65,11 +163,13 @@ export function SetOrderView({
   onPlayTrack,
   onSendToDeckB,
   onOpenMp3Export,
+  onOpenTransitionEditor,
+  onOpenHarmonicGuide,
   onNotice,
 }: SetOrderViewProps) {
-  const [sequencePrompt, setSequencePrompt] = useState(
-    "Build a smooth 125–126 BPM club progression: minimal opening, hypnotic groove build, peak warehouse pressure, and dub afterhours close."
-  );
+  const { lang, t } = useI18n();
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>("club-arc");
+  const [sequencePrompt, setSequencePrompt] = useState(SET_TEMPLATES[0].prompt.en);
   const [sequencing, setSequencing] = useState(false);
   const [sequenceError, setSequenceError] = useState<string | null>(null);
   const [arcSummary, setArcSummary] = useState("");
@@ -237,21 +337,32 @@ export function SetOrderView({
     <div className="space-y-7">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.08] pb-5">
         <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">Set Order Sequencer</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">{t("setOrderTitle")}</h1>
           <p className="text-sm text-zinc-400">
             Sequence, drag-and-drop reorder, save multiple sets, and check harmonic continuity from{" "}
             <span className="text-zinc-200">{playlist?.name || "your library"}</span>.
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={!playlist}
-          onClick={handleLoadPlaylistOrder}
-          className="px-3.5 py-2 rounded-lg border border-white/15 text-xs font-medium text-zinc-200 hover:bg-white/5 transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
-        >
-          Load Current Playlist
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenHarmonicGuide}
+            className="px-3.5 py-2 rounded-lg border border-white/15 text-xs font-medium text-zinc-200 hover:bg-white/5 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Compass className="w-3.5 h-3.5" />
+            {t("harmonicGuide")}
+          </button>
+
+          <button
+            type="button"
+            disabled={!playlist}
+            onClick={handleLoadPlaylistOrder}
+            className="px-3.5 py-2 rounded-lg border border-white/15 text-xs font-medium text-zinc-200 hover:bg-white/5 transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
+          >
+            {t("loadCurrentPlaylist")}
+          </button>
+        </div>
       </div>
 
       {/* Saved Sets Library Strip */}
@@ -299,12 +410,72 @@ export function SetOrderView({
 
       {/* Gemini Sequencing Form */}
       <form onSubmit={handleSequenceSet} className="rounded-xl border border-white/[0.08] bg-[#131317] p-5 space-y-4">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-zinc-300">
+              {lang === "es" ? "Plantillas de curva de energía" : "Energy curve templates"}
+            </span>
+            <span className="text-[11px] font-mono text-zinc-500">
+              {lang === "es" ? "Elige una y ajústala abajo" : "Pick one and customize below"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {SET_TEMPLATES.map((tpl) => {
+              const active = selectedTemplateId === tpl.id;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedTemplateId(tpl.id);
+                    setSequencePrompt(tpl.prompt[lang]);
+                  }}
+                  className={`group text-left rounded-lg border px-3 py-2 transition-colors ${
+                    active
+                      ? "border-amber-500/50 bg-amber-500/10 text-zinc-100"
+                      : "border-white/[0.08] bg-[#0b0b0d]/80 text-zinc-300 hover:border-white/20 hover:bg-white/[0.03]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium truncate">{tpl.label[lang]}</span>
+                    <svg
+                      width="36"
+                      height="14"
+                      viewBox="0 0 48 16"
+                      className="shrink-0 overflow-visible"
+                      aria-hidden="true"
+                    >
+                      <polyline
+                        points={tpl.curve}
+                        fill="none"
+                        stroke={active ? "#fbbf24" : "#71717a"}
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+                  <div className={`mt-0.5 text-[10px] truncate ${active ? "text-amber-300/80" : "text-zinc-500"}`}>
+                    {tpl.meta[lang]}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <label className="block space-y-2">
-          <span className="text-xs font-medium text-zinc-300">Target energy curve or set direction</span>
+          <span className="text-xs font-medium text-zinc-300">
+            {lang === "es" ? "Curva de energía o dirección del set" : "Target energy curve or set direction"}
+          </span>
           <textarea
             rows={2}
             value={sequencePrompt}
-            onChange={(e) => setSequencePrompt(e.target.value)}
+            onChange={(e) => {
+              setSequencePrompt(e.target.value);
+              setSelectedTemplateId("custom");
+            }}
             className="w-full rounded-lg border border-white/10 bg-[#0b0b0d] p-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-400 focus:outline-none"
           />
         </label>
@@ -339,6 +510,13 @@ export function SetOrderView({
                 workingEntries.map((x) => x.track)
               );
             }}
+            onEditTransition={(idx) =>
+              onOpenTransitionEditor(
+                playlist.name,
+                workingEntries.map((x) => x.track),
+                idx
+              )
+            }
           />
 
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -352,11 +530,54 @@ export function SetOrderView({
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
+                disabled={workingEntries.length < 2}
+                onClick={() => {
+                  const anchor = currentTrack ?? workingEntries[0]?.track ?? null;
+                  const result = sortTracksHarmonically(
+                    workingEntries.map((x) => x.track),
+                    anchor
+                  );
+                  setOrderedIds(result.ordered.map((t) => t.id));
+                  setArcSummary(
+                    lang === "es"
+                      ? `Auto-ordenado por clave Camelot y proximidad BPM (${result.smoothTransitions}/${result.totalTransitions} transiciones fluidas · ${result.smoothPct}%).`
+                      : `Auto-sorted by Camelot key progression & BPM proximity (${result.smoothTransitions}/${result.totalTransitions} smooth transitions · ${result.smoothPct}%).`
+                  );
+                  onNotice(
+                    lang === "es"
+                      ? `Set ordenado armónicamente (${result.smoothPct}% fluido).`
+                      : `Set auto-sorted harmonically (${result.smoothPct}% smooth).`
+                  );
+                }}
+                className="px-3.5 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-40"
+              >
+                <ListOrdered className="w-3.5 h-3.5" />
+                {lang === "es" ? "Auto-Ordenar" : "Auto-Sort"}
+              </button>
+
+              <button
+                type="button"
+                disabled={workingEntries.length < 2}
+                onClick={() =>
+                  onOpenTransitionEditor(
+                    playlist.name,
+                    workingEntries.map((x) => x.track),
+                    0
+                  )
+                }
+                className="px-3.5 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-40"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                {t("editTransitions")}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowSaveBar((v) => !v)}
                 className="px-3.5 py-2 rounded-lg border border-white/15 bg-[#131317] text-zinc-200 hover:bg-white/5 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Save className="w-3.5 h-3.5" />
-                Save Set
+                {t("saveSet")}
               </button>
 
               <div className="relative">

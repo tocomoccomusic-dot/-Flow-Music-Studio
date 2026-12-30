@@ -9,6 +9,29 @@ export interface TrackUserMeta {
   tags: string[];
 }
 
+export interface TrackMixPoints {
+  mixInSec?: number;
+  mixOutSec?: number;
+}
+
+export type TransitionCurveType = "bass-swap" | "smooth" | "filter-cut" | "drop";
+
+export interface TransitionOverride {
+  beats: 8 | 16 | 32 | 64;
+  curve: TransitionCurveType;
+}
+
+export interface DriveCrateTrackRef {
+  driveFileId: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+  bpm?: number | null;
+  musicalKey?: string | null;
+}
+
 export interface CustomCrate {
   id: string;
   name: string;
@@ -29,6 +52,18 @@ export interface SavedSet {
   createdAt: string;
 }
 
+export interface StudioCloudSnapshot {
+  version: number;
+  updatedAt: string;
+  hotCuesMap: Record<string, HotCue[]>;
+  userMeta: Record<string, TrackUserMeta>;
+  customCrates: CustomCrate[];
+  savedSets: SavedSet[];
+  mixPointsMap: Record<string, TrackMixPoints>;
+  transitionOverrides: Record<string, TransitionOverride>;
+  driveCrateTracks: DriveCrateTrackRef[];
+}
+
 export const PRESET_TRACK_TAGS = [
   "Warm-up",
   "Peak",
@@ -43,6 +78,9 @@ const HOT_CUES_KEY = "flow_studio_hot_cues_v1";
 const USER_META_KEY = "flow_studio_track_user_meta_v1";
 const CRATES_KEY = "flow_studio_custom_crates_v1";
 const SAVED_SETS_KEY = "flow_studio_saved_sets_v1";
+const MIX_POINTS_KEY = "flow_studio_mix_points_v1";
+const TRANSITION_OVERRIDES_KEY = "flow_studio_transition_overrides_v1";
+const DRIVE_CRATE_TRACKS_KEY = "flow_studio_drive_crate_tracks_v1";
 
 function safeRead<T>(key: string, fallback: T): T {
   try {
@@ -92,4 +130,32 @@ export function loadSavedSets(): SavedSet[] {
 
 export function saveSavedSets(sets: SavedSet[]): void {
   safeWrite(SAVED_SETS_KEY, sets);
+}
+
+export function loadAllMixPoints(): Record<string, TrackMixPoints> {
+  return safeRead<Record<string, TrackMixPoints>>(MIX_POINTS_KEY, {});
+}
+
+export function saveAllMixPoints(map: Record<string, TrackMixPoints>): void {
+  safeWrite(MIX_POINTS_KEY, map);
+}
+
+export function loadTransitionOverrides(): Record<string, TransitionOverride> {
+  return safeRead<Record<string, TransitionOverride>>(TRANSITION_OVERRIDES_KEY, {});
+}
+
+export function saveTransitionOverrides(map: Record<string, TransitionOverride>): void {
+  safeWrite(TRANSITION_OVERRIDES_KEY, map);
+}
+
+export function loadDriveCrateTracks(): DriveCrateTrackRef[] {
+  return safeRead<DriveCrateTrackRef[]>(DRIVE_CRATE_TRACKS_KEY, []);
+}
+
+export function saveDriveCrateTracks(tracks: DriveCrateTrackRef[]): void {
+  safeWrite(DRIVE_CRATE_TRACKS_KEY, tracks);
+}
+
+export function transitionPairKey(fromTrackId: string, toTrackId: string): string {
+  return `${fromTrackId}::${toTrackId}`;
 }

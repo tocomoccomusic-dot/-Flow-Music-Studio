@@ -280,11 +280,11 @@ function escapeXml(raw: string | number | null | undefined): string {
     .replace(/'/g, "&apos;");
 }
 
-export function exportSetOrderAsRekordboxXml(
+export function buildRekordboxXmlString(
   playlist: FlowPlaylist,
   entries: SequencedEntry[],
   hotCuesMap: Record<string, HotCue[]> = {}
-): string {
+): { xml: string; filename: string } {
   const collectionXml = entries
     .map(({ track }, idx) => {
       const trackId = idx + 1;
@@ -333,7 +333,15 @@ export function exportSetOrderAsRekordboxXml(
     `</DJ_PLAYLISTS>`,
   ].join("\n");
 
-  const filename = `${slugifyFilename(playlist.name)}-rekordbox.xml`;
+  return { xml, filename: `${slugifyFilename(playlist.name)}-rekordbox.xml` };
+}
+
+export function exportSetOrderAsRekordboxXml(
+  playlist: FlowPlaylist,
+  entries: SequencedEntry[],
+  hotCuesMap: Record<string, HotCue[]> = {}
+): string {
+  const { xml, filename } = buildRekordboxXmlString(playlist, entries, hotCuesMap);
   triggerDownload(xml, filename, "application/xml;charset=utf-8");
   return filename;
 }
