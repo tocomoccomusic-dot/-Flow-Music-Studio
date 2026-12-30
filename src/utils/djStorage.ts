@@ -1,0 +1,95 @@
+export interface HotCue {
+  slot: number; // 1–4
+  timeSec: number;
+  label?: string;
+}
+
+export interface TrackUserMeta {
+  note: string;
+  tags: string[];
+}
+
+export interface CustomCrate {
+  id: string;
+  name: string;
+  description: string;
+  trackIds: string[];
+  createdAt: string;
+}
+
+export interface SavedSet {
+  id: string;
+  name: string;
+  sourcePlaylistId: string;
+  sourcePlaylistName: string;
+  prompt: string;
+  arcSummary: string;
+  orderedIds: string[];
+  transitionNotes: Record<string, { phase: string; note: string }>;
+  createdAt: string;
+}
+
+export const PRESET_TRACK_TAGS = [
+  "Warm-up",
+  "Peak",
+  "Hypnotic",
+  "Dub",
+  "Vocal",
+  "Afterhours",
+  "Weapon",
+] as const;
+
+const HOT_CUES_KEY = "flow_studio_hot_cues_v1";
+const USER_META_KEY = "flow_studio_track_user_meta_v1";
+const CRATES_KEY = "flow_studio_custom_crates_v1";
+const SAVED_SETS_KEY = "flow_studio_saved_sets_v1";
+
+function safeRead<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeWrite(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadAllHotCues(): Record<string, HotCue[]> {
+  return safeRead<Record<string, HotCue[]>>(HOT_CUES_KEY, {});
+}
+
+export function saveAllHotCues(map: Record<string, HotCue[]>): void {
+  safeWrite(HOT_CUES_KEY, map);
+}
+
+export function loadAllTrackUserMeta(): Record<string, TrackUserMeta> {
+  return safeRead<Record<string, TrackUserMeta>>(USER_META_KEY, {});
+}
+
+export function saveAllTrackUserMeta(map: Record<string, TrackUserMeta>): void {
+  safeWrite(USER_META_KEY, map);
+}
+
+export function loadCustomCrates(): CustomCrate[] {
+  return safeRead<CustomCrate[]>(CRATES_KEY, []);
+}
+
+export function saveCustomCrates(crates: CustomCrate[]): void {
+  safeWrite(CRATES_KEY, crates);
+}
+
+export function loadSavedSets(): SavedSet[] {
+  return safeRead<SavedSet[]>(SAVED_SETS_KEY, []);
+}
+
+export function saveSavedSets(sets: SavedSet[]): void {
+  safeWrite(SAVED_SETS_KEY, sets);
+}

@@ -1,9 +1,16 @@
 import express from "express";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
+import {
+  buildCueSheetForJob,
+  getMp3Job,
+  startMp3ExportJob,
+  transcodeRecordingToMp3,
+} from "./serverMp3Export.ts";
 
 dotenv.config();
 
@@ -377,6 +384,131 @@ async function startServer() {
       res.status(500).json({ error: error?.message || "Failed to sequence set." });
     }
   });
+
+  // Real server-side MP3 320 kbps CBR DJ set export (ffmpeg + libmp3lame)
+  app.post("/api/export/mp3", (req, res) => {
+    try {
+      const {
+        name,
+        artist,
+        tracks,
+        mixMode,
+        transitionBeats,
+        timeStretchBpm,
+        crossfadeSec,
+        normalizeLufs,
+        coverImageUrl,
+      } = req.body ?? {};
+      if (!Array.isArray(tracks) || tracks.length === 0) {
+        return res.status(400).json({ error: "Provide at least one track with an audio URL." });
+      }
+      const job = startMp3ExportJob({
+        name: String(name || "DJ Set Final"),
+        artist: artist ? String(artist) : undefined,
+        tracks,
+        mixMode: mixMode === "simple" ? "simple" : "pro",
+        transitionBeats: Number(transitionBeats) === 32 ? 32 : 16,
+        timeStretchBpm: timeStretchBpm !== false,
+        crossfadeSec: Number(crossfadeSec ?? 0) || 0,
+        normalizeLufs: Boolean(normalizeLufs),
+        coverImageUrl: typeof coverImageUrl === "string" ? coverImageUrl : undefined,
+      });
+      res.status(202).json({
+        jobId: job.id,
+        status: job.status,
+        progress: job.progress,
+        message: job.message,
+        filename: job.filename,
+      });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || "Could not start MP3 320 kbps export." });
+    }
+  });
+
+  app.get("/api/export/mp3/:jobId", (req, res) => {
+    const job = getMp3Job(req.params.jobId);
+    if (!job) {
+      return res.status(404).json({ error: "Export job not found or expired." });
+    }
+    res.json({
+      jobId: job.id,
+      status: job.status,
+      progress: job.progress,
+      message: job.message,
+      filename: job.filename,
+      sizeBytes: job.sizeBytes,
+      mixPlan: job.mixPlan,
+      error: job.error,
+    });
+  });
+
+  app.get("/api/export/mp3/:jobId/cue", (req, res) => {
+    const job = getMp3Job(req.params.jobId);
+    if (!job) {
+      return res.status(404).json({ error: "Export job not found or expired." });
+    }
+    if (!job.mixPlan || job.mixPlan.length === 0) {
+      return res.status(409).json({ error: "Mix timestamps are not ready yet." });
+    }
+    const cueFilename = job.filename.replace(/\.mp3$/i, ".cue");
+    const cueContent = buildCueSheetForJob(job);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${cueFilename}"`);
+    res.send(cueContent);
+  });
+
+  app.get("/api/export/mp3/:jobId/download", (req, res) => {
+    const job = getMp3Job(req.params.jobId);
+    if (!job) {
+      return res.status(404).json({ error: "Export job not found or expired." });
+    }
+    if (job.status !== "ready" || !fs.existsSync(job.outPath)) {
+      return res.status(409).json({ error: "Export is not ready yet." });
+    }
+    res.setHeader("Content-Type", "audio/mpeg");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `attachment; filename="${job.filename}"`);
+    if (job.sizeBytes) {
+      res.setHeader("Content-Length", String(job.sizeBytes));
+    }
+    fs.createReadStream(job.outPath).pipe(res);
+  });
+
+  // Transcode browser-recorded live Dual Deck mix to MP3 320 kbps
+  app.post(
+    "/api/export/recording-mp3",
+    express.raw({ type: ["audio/*", "application/octet-stream"], limit: "150mb" }),
+    async (req, res) => {
+      let tempDirToClean: string | null = null;
+      try {
+        const buf = req.body as Buffer;
+        if (!Buffer.isBuffer(buf) || buf.byteLength < 512) {
+          return res.status(400).json({ error: "Empty recording payload." });
+        }
+        const titleHeader = typeof req.headers["x-mix-title"] === "string" ? req.headers["x-mix-title"] : "Flow Studio Live Mix";
+        const normalize = req.headers["x-normalize-lufs"] === "1";
+        const result = await transcodeRecordingToMp3({
+          audioBuffer: buf,
+          title: titleHeader,
+          normalizeLufs: normalize,
+        });
+        tempDirToClean = result.tempDir;
+        const stat = await fs.promises.stat(result.outPath);
+        res.setHeader("Content-Type", "audio/mpeg");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Content-Disposition", `attachment; filename="${result.filename}"`);
+        res.setHeader("Content-Length", String(stat.size));
+        const stream = fs.createReadStream(result.outPath);
+        stream.on("close", () => {
+          if (tempDirToClean) fs.rmSync(tempDirToClean, { recursive: true, force: true });
+        });
+        stream.pipe(res);
+      } catch (err: any) {
+        if (tempDirToClean) fs.rmSync(tempDirToClean, { recursive: true, force: true });
+        res.status(500).json({ error: err?.message || "Could not convert live recording to MP3." });
+      }
+    }
+  );
 
   // Vite middleware for dev / static serving for production
   const isProduction = process.env.NODE_ENV === "production" || process.argv.includes("--production");

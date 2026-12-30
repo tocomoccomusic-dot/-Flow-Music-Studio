@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
   ExternalLink,
   Link2,
+  Loader2,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Repeat,
   Search,
@@ -20,23 +24,97 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import type { FlowPlaylist, FlowTrack, SequenceResult } from "./types";
+import type { FlowPlaylist, FlowTrack } from "./types";
 import { Artwork, PlaylistCollage } from "./components/Artwork";
 import { SpectrumBar } from "./components/SpectrumBar";
 import { DjDeckView } from "./components/DjDeckView";
+import { SetOrderView } from "./components/SetOrderView";
+import { ExportStudioModal, type Mp3ExportOptions } from "./components/ExportStudioModal";
+import { EqBandKnob } from "./components/EqBandKnob";
 import { FilterKnob } from "./components/FilterKnob";
 import { HarmonicBadge } from "./components/HarmonicBadge";
 import {
   exportSetOrderAsCsv,
+  exportSetOrderAsCue,
   exportSetOrderAsM3u,
+  exportSetOrderAsRekordboxXml,
   exportSetOrderAsText,
 } from "./utils/exportSetOrder";
+import { parseCamelotKey } from "./utils/camelot";
+import {
+  loadAllHotCues,
+  loadAllTrackUserMeta,
+  loadCustomCrates,
+  loadSavedSets,
+  PRESET_TRACK_TAGS,
+  saveAllHotCues,
+  saveAllTrackUserMeta,
+  saveCustomCrates,
+  saveSavedSets,
+  type CustomCrate,
+  type HotCue,
+  type SavedSet,
+  type TrackUserMeta,
+} from "./utils/djStorage";
+import {
+  applyEqNodes,
+  createEqNodes,
+  DEFAULT_EQ_KILL,
+  DEFAULT_EQ_STATE,
+  type EqKillState,
+  type EqNodes,
+  type EqState,
+} from "./utils/eqAudio";
 import { applySweepFilter } from "./utils/filterAudio";
 
+interface Mp3JobState {
+  jobId: string;
+  status: "downloading" | "analyzing" | "encoding" | "ready" | "error";
+  progress: number;
+  message: string;
+  filename: string;
+  sizeBytes?: number;
+  wantCue?: boolean;
+  error?: string;
+}
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes)) return "";
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
+}
+
+const ORDEN_LIVE_PLAYLIST_ID = "f6c179b1-85b3-429f-ba14-bb19b7b7dfe8"; // Underground 126 (Orden Live) (15 cuts)
+const UNDERGROUND_PLAYLIST_ID = "32bdf024-12cc-4041-9f6d-12b5a80c0167"; // Underground 126 (17 cuts)
+const TECH_HOUSE_PLAYLIST_ID = "22b6b1a4-0353-4d24-96b3-3ecdcf4b2ed6"; // Tech House & Club Groove
+const ACID_PEAK_PLAYLIST_ID = "f88f935c-61be-4ab6-b1ea-10d669d90aec"; // Acid & Peak Techno
+const MINIMAL_DUB_PLAYLIST_ID = "a1b51389-7a89-4c18-9ae5-ce58e4d57e2f"; // Minimal & Dub 125
+
 const DEFAULT_PLAYLIST_IDS = [
-  "32bdf024-12cc-4041-9f6d-12b5a80c0167", // Underground 126 (17 cuts)
-  "f6c179b1-85b3-429f-ba14-bb19b7b7dfe8", // Underground 126 (Orden Live) (15 cuts)
+  ORDEN_LIVE_PLAYLIST_ID,
+  UNDERGROUND_PLAYLIST_ID,
+  TECH_HOUSE_PLAYLIST_ID,
+  ACID_PEAK_PLAYLIST_ID,
+  MINIMAL_DUB_PLAYLIST_ID,
 ];
+
+function inheritSharedMusicalKeys(lists: FlowPlaylist[]): FlowPlaylist[] {
+  const knownKeys = new Map<string, string>();
+  for (const pl of lists) {
+    for (const t of pl.tracks) {
+      if (t.musicalKey && !knownKeys.has(t.id)) {
+        knownKeys.set(t.id, t.musicalKey);
+      }
+    }
+  }
+  if (knownKeys.size === 0) return lists;
+  return lists.map((pl) => ({
+    ...pl,
+    tracks: pl.tracks.map((t) =>
+      t.musicalKey ? t : { ...t, musicalKey: knownKeys.get(t.id) ?? null }
+    ),
+  }));
+}
 
 const CUSTOM_IDS_KEY = "flow_studio_custom_playlist_ids_v1";
 
@@ -81,7 +159,8 @@ export default function App() {
 
   // Filtering & sorting
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortMode, setSortMode] = useState<"session" | "original" | "plays" | "duration">("session");
+  const [tagFilter, setTagFilter] = useState<string>("all");
+  const [sortMode, setSortMode] = useState<"session" | "original" | "plays" | "duration" | "bpm" | "key">("original");
   const [diffFilter, setDiffFilter] = useState<"all" | "shared" | "only">("all");
   const [expandedTrackId, setExpandedTrackId] = useState<string | null>(null);
 
@@ -89,13 +168,17 @@ export default function App() {
   const [trackNotes, setTrackNotes] = useState<Record<string, string>>({});
   const [noteLoadingId, setNoteLoadingId] = useState<string | null>(null);
 
-  // Set Order sequencer via Gemini
-  const [sequencePrompt, setSequencePrompt] = useState(
-    "Build a smooth 125–126 BPM club progression: minimal opening, hypnotic groove build, peak warehouse pressure, and dub afterhours close."
-  );
-  const [sequencing, setSequencing] = useState(false);
-  const [sequenceError, setSequenceError] = useState<string | null>(null);
-  const [sequenceResult, setSequenceResult] = useState<SequenceResult | null>(null);
+  // Persisted DJ studio data
+  const [hotCuesMap, setHotCuesMap] = useState<Record<string, HotCue[]>>(() => loadAllHotCues());
+  const [userMeta, setUserMeta] = useState<Record<string, TrackUserMeta>>(() => loadAllTrackUserMeta());
+  const [customCrates, setCustomCrates] = useState<CustomCrate[]>(() => loadCustomCrates());
+  const [savedSets, setSavedSets] = useState<SavedSet[]>(() => loadSavedSets());
+
+  // Custom crate modal & export studio modal
+  const [showCreateCrate, setShowCreateCrate] = useState(false);
+  const [newCrateName, setNewCrateName] = useState("");
+  const [exportModalTarget, setExportModalTarget] = useState<{ playlist: FlowPlaylist; tracks: FlowTrack[] } | null>(null);
+
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showPlaylistExportMenu, setShowPlaylistExportMenu] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
@@ -108,11 +191,18 @@ export default function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const eqNodesRef = useRef<EqNodes | null>(null);
   const sweepFilterRef = useRef<BiquadFilterNode | null>(null);
   const sourceConnectedRef = useRef(false);
 
+  const [globalEq, setGlobalEq] = useState<EqState>(DEFAULT_EQ_STATE);
+  const [globalEqKill, setGlobalEqKill] = useState<EqKillState>(DEFAULT_EQ_KILL);
   const [globalFilter, setGlobalFilter] = useState(0);
   const [globalFilterEnabled, setGlobalFilterEnabled] = useState(false);
+
+  // MP3 320 kbps export job state
+  const [mp3Job, setMp3Job] = useState<Mp3JobState | null>(null);
+  const triggeredDownloadJobRef = useRef<string | null>(null);
 
   const [queue, setQueue] = useState<FlowTrack[]>([]);
   const [currentTrack, setCurrentTrack] = useState<FlowTrack | null>(null);
@@ -167,11 +257,15 @@ export default function App() {
         }
       }
 
-      setPlaylists(loaded);
-      if (loaded.length > 0) {
-        const primary = loaded[0];
+      const enriched = inheritSharedMusicalKeys(loaded);
+      setPlaylists(enriched);
+      if (enriched.length > 0) {
+        const primary = enriched[0];
         setSelectedPlaylistId(primary.id);
-        const ordered = [...primary.tracks].sort((a, b) => (a.orderNumber ?? 999) - (b.orderNumber ?? 999));
+        const ordered =
+          primary.id === ORDEN_LIVE_PLAYLIST_ID
+            ? [...primary.tracks]
+            : [...primary.tracks].sort((a, b) => (a.orderNumber ?? 999) - (b.orderNumber ?? 999));
         setQueue(ordered);
         setCurrentTrack(ordered[0] ?? null);
         setDeckATrack(ordered[0] ?? null);
@@ -187,9 +281,55 @@ export default function App() {
     };
   }, [fetchPlaylistById]);
 
+  // All unique tracks across loaded Flow Music playlists
+  const allUniqueTracks = useMemo(() => {
+    const map = new Map<string, FlowTrack>();
+    for (const pl of playlists) {
+      for (const t of pl.tracks) {
+        if (!map.has(t.id)) map.set(t.id, t);
+      }
+    }
+    return [...map.values()].sort((a, b) => (a.orderNumber ?? 999) - (b.orderNumber ?? 999));
+  }, [playlists]);
+
+  // Combine Flow Music playlists with user-created local crates
+  const cratePlaylists = useMemo<FlowPlaylist[]>(() => {
+    const byId = new Map(allUniqueTracks.map((t) => [t.id, t]));
+    return customCrates.map((crate) => {
+      const tracks = crate.trackIds
+        .map((id) => byId.get(id))
+        .filter((t): t is FlowTrack => Boolean(t));
+      const totalDurationSec = tracks.reduce((sum, t) => sum + t.durationSec, 0);
+      const bpms = tracks.map((t) => t.bpm).filter((b): b is number => b !== null);
+      const avgBpm = bpms.length > 0 ? Math.round(bpms.reduce((a, b) => a + b, 0) / bpms.length) : null;
+      return {
+        id: crate.id,
+        name: crate.name,
+        description: crate.description || "Custom local crate combining cuts across your imported playlists.",
+        creator: "My Crate",
+        privacy: "local",
+        createdAt: crate.createdAt,
+        numSongs: tracks.length,
+        totalDurationSec,
+        avgBpm,
+        previewImageUrls: tracks
+          .slice(0, 4)
+          .map((t) => t.imageUrl)
+          .filter((u): u is string => Boolean(u)),
+        sourceUrl: "https://www.flowmusic.app",
+        tracks,
+      };
+    });
+  }, [allUniqueTracks, customCrates]);
+
+  const combinedPlaylists = useMemo(
+    () => [...playlists, ...cratePlaylists],
+    [playlists, cratePlaylists]
+  );
+
   const selectedPlaylist = useMemo(
-    () => playlists.find((p) => p.id === selectedPlaylistId) ?? playlists[0] ?? null,
-    [playlists, selectedPlaylistId]
+    () => combinedPlaylists.find((p) => p.id === selectedPlaylistId) ?? combinedPlaylists[0] ?? null,
+    [combinedPlaylists, selectedPlaylistId]
   );
 
   // Compare against the sibling playlist when viewing either Underground 126 list
@@ -209,17 +349,6 @@ export default function App() {
     return new Set(comparisonPlaylist.tracks.map((t) => t.id));
   }, [comparisonPlaylist]);
 
-  // All unique tracks across loaded playlists (for DJ deck dropdowns)
-  const allUniqueTracks = useMemo(() => {
-    const map = new Map<string, FlowTrack>();
-    for (const pl of playlists) {
-      for (const t of pl.tracks) {
-        if (!map.has(t.id)) map.set(t.id, t);
-      }
-    }
-    return [...map.values()].sort((a, b) => (a.orderNumber ?? 999) - (b.orderNumber ?? 999));
-  }, [playlists]);
-
   // Filtered and sorted track rows for the selected playlist
   const visibleTracks = useMemo(() => {
     if (!selectedPlaylist) return [];
@@ -231,15 +360,23 @@ export default function App() {
       list = list.filter((t) => !comparisonTrackIds.has(t.id));
     }
 
+    if (tagFilter !== "all") {
+      list = list.filter((t) => (userMeta[t.id]?.tags ?? []).includes(tagFilter));
+    }
+
     const q = searchQuery.trim().toLowerCase();
     if (q) {
-      list = list.filter(
-        (t) =>
+      list = list.filter((t) => {
+        const meta = userMeta[t.id];
+        return (
           t.title.toLowerCase().includes(q) ||
           t.genre.toLowerCase().includes(q) ||
           t.description.toLowerCase().includes(q) ||
-          (t.soundPrompt ?? "").toLowerCase().includes(q)
-      );
+          (t.soundPrompt ?? "").toLowerCase().includes(q) ||
+          (meta?.note ?? "").toLowerCase().includes(q) ||
+          (meta?.tags ?? []).some((tag) => tag.toLowerCase().includes(q))
+        );
+      });
     }
 
     if (sortMode === "session") {
@@ -253,10 +390,21 @@ export default function App() {
       list.sort((a, b) => b.playCount - a.playCount);
     } else if (sortMode === "duration") {
       list.sort((a, b) => b.durationSec - a.durationSec);
+    } else if (sortMode === "bpm") {
+      list.sort((a, b) => (a.bpm ?? 999) - (b.bpm ?? 999));
+    } else if (sortMode === "key") {
+      list.sort((a, b) => {
+        const ca = parseCamelotKey(a.musicalKey);
+        const cb = parseCamelotKey(b.musicalKey);
+        if (!ca && !cb) return 0;
+        if (!ca) return 1;
+        if (!cb) return -1;
+        return ca.number !== cb.number ? ca.number - cb.number : ca.letter.localeCompare(cb.letter);
+      });
     }
 
     return list;
-  }, [selectedPlaylist, comparisonTrackIds, diffFilter, searchQuery, sortMode]);
+  }, [selectedPlaylist, comparisonTrackIds, diffFilter, tagFilter, userMeta, searchQuery, sortMode]);
 
   const diffCounts = useMemo(() => {
     if (!selectedPlaylist || !comparisonTrackIds) return { all: 0, shared: 0, only: 0 };
@@ -268,12 +416,12 @@ export default function App() {
     };
   }, [selectedPlaylist, comparisonTrackIds]);
 
-  // Reset diffFilter when switching to a playlist without comparison
+  // Reset filters and pick natural default order when switching playlists
   useEffect(() => {
     setDiffFilter("all");
+    setTagFilter("all");
+    setSortMode(selectedPlaylistId === ORDEN_LIVE_PLAYLIST_ID ? "original" : "session");
     setExpandedTrackId(null);
-    setSequenceResult(null);
-    setSequenceError(null);
     setShowExportMenu(false);
     setShowPlaylistExportMenu(false);
   }, [selectedPlaylistId]);
@@ -314,6 +462,11 @@ export default function App() {
     }
   }, [volume, isMuted]);
 
+  // Apply global 3-band EQ kill/boost
+  useEffect(() => {
+    applyEqNodes(eqNodesRef.current, audioCtxRef.current, globalEq, globalEqKill);
+  }, [globalEq, globalEqKill]);
+
   // Apply global resonant LPF/HPF sweep filter
   useEffect(() => {
     applySweepFilter(
@@ -325,6 +478,78 @@ export default function App() {
     );
   }, [globalFilter, globalFilterEnabled]);
 
+  // Poll server MP3 320 kbps export job until ready or error
+  useEffect(() => {
+    if (
+      !mp3Job ||
+      (mp3Job.status !== "downloading" &&
+        mp3Job.status !== "analyzing" &&
+        mp3Job.status !== "encoding")
+    ) {
+      return;
+    }
+    const jobId = mp3Job.jobId;
+    const wantCue = Boolean(mp3Job.wantCue);
+    let cancelled = false;
+
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch(`/api/export/mp3/${encodeURIComponent(jobId)}`);
+        const data = await res.json();
+        if (cancelled) return;
+        if (!res.ok) {
+          setMp3Job((prev) =>
+            prev && prev.jobId === jobId
+              ? { ...prev, status: "error", error: data?.error || "Export status check failed." }
+              : prev
+          );
+          return;
+        }
+        const next: Mp3JobState = {
+          jobId: data.jobId,
+          status: data.status,
+          progress: typeof data.progress === "number" ? data.progress : 0,
+          message: data.message || "",
+          filename: data.filename,
+          sizeBytes: data.sizeBytes,
+          wantCue,
+          error: data.error,
+        };
+        setMp3Job(next);
+
+        if (next.status === "ready" && triggeredDownloadJobRef.current !== jobId) {
+          triggeredDownloadJobRef.current = jobId;
+          const a = document.createElement("a");
+          a.href = `/api/export/mp3/${encodeURIComponent(jobId)}/download`;
+          a.download = next.filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+
+          if (wantCue) {
+            window.setTimeout(() => {
+              const cueLink = document.createElement("a");
+              cueLink.href = `/api/export/mp3/${encodeURIComponent(jobId)}/cue`;
+              cueLink.download = next.filename.replace(/\.mp3$/i, ".cue");
+              document.body.appendChild(cueLink);
+              cueLink.click();
+              document.body.removeChild(cueLink);
+            }, 350);
+          }
+
+          showNotice(`MP3 320 kbps ready: ${next.filename}`);
+        }
+      } catch {
+        // Keep polling on transient network blip
+      }
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [mp3Job?.jobId, mp3Job?.status, mp3Job?.wantCue, showNotice]);
+
   const ensureAnalyser = () => {
     const audio = audioRef.current;
     if (!audio || sourceConnectedRef.current) return;
@@ -333,6 +558,7 @@ export default function App() {
       const ctx = audioCtxRef.current ?? new AudioCtx();
       audioCtxRef.current = ctx;
       const source = ctx.createMediaElementSource(audio);
+      const eqNodes = createEqNodes(ctx);
       const sweep = ctx.createBiquadFilter();
       sweep.type = "lowpass";
       sweep.frequency.value = 20000;
@@ -340,12 +566,17 @@ export default function App() {
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 128;
       analyser.smoothingTimeConstant = 0.78;
-      source.connect(sweep);
+      source.connect(eqNodes.low);
+      eqNodes.low.connect(eqNodes.mid);
+      eqNodes.mid.connect(eqNodes.high);
+      eqNodes.high.connect(sweep);
       sweep.connect(analyser);
       analyser.connect(ctx.destination);
+      eqNodesRef.current = eqNodes;
       sweepFilterRef.current = sweep;
       analyserRef.current = analyser;
       sourceConnectedRef.current = true;
+      applyEqNodes(eqNodes, ctx, globalEq, globalEqKill);
       applySweepFilter(sweep, ctx, globalFilter, globalFilterEnabled, 5.0);
     } catch {
       // Fallback gracefully if Web Audio fails
@@ -418,6 +649,21 @@ export default function App() {
     setIsPlaying(false);
   }, []);
 
+  // Global Space key shortcut for play/pause outside DJ Deck
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeTab === "djdeck") return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.code === "Space" && currentTrack?.audioUrl) {
+        e.preventDefault();
+        togglePlayPause();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   const handleNext = () => {
     const activeQueue = queue.length > 0 ? queue : visibleTracks;
     if (activeQueue.length === 0) return;
@@ -449,7 +695,9 @@ export default function App() {
     setRefreshingId(id);
     try {
       const updated = await fetchPlaylistById(id, true);
-      setPlaylists((prev) => prev.map((p) => (p.id === id ? updated : p)));
+      setPlaylists((prev) =>
+        inheritSharedMusicalKeys(prev.map((p) => (p.id === id ? updated : p)))
+      );
       showNotice(`Synced "${updated.name}" (${updated.tracks.length} tracks).`);
     } catch (err: any) {
       showNotice(err?.message || "Refresh failed.");
@@ -475,7 +723,8 @@ export default function App() {
 
       setPlaylists((prev) => {
         const exists = prev.some((p) => p.id === imported.id);
-        return exists ? prev.map((p) => (p.id === imported.id ? imported : p)) : [...prev, imported];
+        const next = exists ? prev.map((p) => (p.id === imported.id ? imported : p)) : [...prev, imported];
+        return inheritSharedMusicalKeys(next);
       });
 
       if (!DEFAULT_PLAYLIST_IDS.includes(imported.id)) {
@@ -535,49 +784,168 @@ export default function App() {
     }
   };
 
-  const handleSequenceSet = async (e: React.FormEvent) => {
+  const handleUpdateHotCues = useCallback((trackId: string, cues: HotCue[]) => {
+    setHotCuesMap((prev) => {
+      const next = { ...prev, [trackId]: cues };
+      saveAllHotCues(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateUserNote = useCallback((trackId: string, note: string) => {
+    setUserMeta((prev) => {
+      const cur = prev[trackId] ?? { note: "", tags: [] };
+      const next = { ...prev, [trackId]: { ...cur, note } };
+      saveAllTrackUserMeta(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleUserTag = useCallback((trackId: string, tag: string) => {
+    setUserMeta((prev) => {
+      const cur = prev[trackId] ?? { note: "", tags: [] };
+      const exists = cur.tags.includes(tag);
+      const nextTags = exists ? cur.tags.filter((t) => t !== tag) : [...cur.tags, tag];
+      const next = { ...prev, [trackId]: { ...cur, tags: nextTags } };
+      saveAllTrackUserMeta(next);
+      return next;
+    });
+  }, []);
+
+  const handleCreateCrate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPlaylist) return;
-    setSequencing(true);
-    setSequenceError(null);
-    try {
-      const res = await fetch("/api/gemini/sequence-set", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompt: sequencePrompt,
-          tracks: selectedPlaylist.tracks.map((t) => ({
-            id: t.id,
-            title: t.title,
-            duration: t.duration,
-            bpm: t.bpm,
-            genre: t.genre,
-            description: t.description,
-          })),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || "Sequencing failed.");
-      setSequenceResult(data as SequenceResult);
-    } catch (err: any) {
-      setSequenceError(err?.message || "Failed to sequence tracks.");
-    } finally {
-      setSequencing(false);
-    }
+    const name = newCrateName.trim();
+    if (!name) return;
+    const crate: CustomCrate = {
+      id: `crate-${Date.now()}`,
+      name,
+      description: "",
+      trackIds: [],
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setCustomCrates((prev) => {
+      const next = [...prev, crate];
+      saveCustomCrates(next);
+      return next;
+    });
+    setSelectedPlaylistId(crate.id);
+    setNewCrateName("");
+    setShowCreateCrate(false);
+    showNotice(`Created crate "${name}".`);
   };
 
-  const sequencedTracks = useMemo(() => {
-    if (!selectedPlaylist || !sequenceResult?.orderedIds?.length) return [];
-    const byId = new Map(selectedPlaylist.tracks.map((t) => [t.id, t]));
-    const notesById = new Map((sequenceResult.transitionNotes ?? []).map((n) => [n.id, n]));
-    return sequenceResult.orderedIds
-      .map((id) => {
-        const track = byId.get(id);
-        if (!track) return null;
-        return { track, meta: notesById.get(id) ?? null };
-      })
-      .filter((x): x is { track: FlowTrack; meta: { id: string; phase: string; note: string } | null } => x !== null);
-  }, [selectedPlaylist, sequenceResult]);
+  const handleDeleteCrate = (crateId: string) => {
+    setCustomCrates((prev) => {
+      const next = prev.filter((c) => c.id !== crateId);
+      saveCustomCrates(next);
+      return next;
+    });
+    if (selectedPlaylistId === crateId) {
+      setSelectedPlaylistId(DEFAULT_PLAYLIST_IDS[0]);
+    }
+    showNotice("Removed custom crate.");
+  };
+
+  const handleToggleTrackInCrate = (crateId: string, track: FlowTrack) => {
+    let added = false;
+    setCustomCrates((prev) => {
+      const next = prev.map((c) => {
+        if (c.id !== crateId) return c;
+        const exists = c.trackIds.includes(track.id);
+        added = !exists;
+        return {
+          ...c,
+          trackIds: exists ? c.trackIds.filter((id) => id !== track.id) : [...c.trackIds, track.id],
+        };
+      });
+      saveCustomCrates(next);
+      return next;
+    });
+    const crateName = customCrates.find((c) => c.id === crateId)?.name ?? "crate";
+    showNotice(added ? `Added "${track.title}" to ${crateName}.` : `Removed from ${crateName}.`);
+  };
+
+  const handleSaveSet = useCallback((set: SavedSet) => {
+    setSavedSets((prev) => {
+      const next = [set, ...prev];
+      saveSavedSets(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteSet = useCallback((id: string) => {
+    setSavedSets((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      saveSavedSets(next);
+      return next;
+    });
+  }, []);
+
+  const handleExportMp3WithOptions = useCallback(
+    async (playlist: FlowPlaylist, tracks: FlowTrack[], options: Mp3ExportOptions) => {
+      setExportModalTarget(null);
+      setShowExportMenu(false);
+      setShowPlaylistExportMenu(false);
+
+      if (
+        mp3Job &&
+        (mp3Job.status === "downloading" ||
+          mp3Job.status === "analyzing" ||
+          mp3Job.status === "encoding")
+      ) {
+        showNotice("An MP3 320 kbps export is already running.");
+        return;
+      }
+
+      const playable = tracks.filter((t) => Boolean(t.audioUrl));
+      if (playable.length === 0) {
+        showNotice("No playable audio streams available to export.");
+        return;
+      }
+
+      const coverImageUrl = options.embedCover
+        ? playlist.previewImageUrls[0] || playable[0]?.imageUrl || undefined
+        : undefined;
+
+      try {
+        const res = await fetch("/api/export/mp3", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: playlist.name,
+            artist: playlist.creator,
+            mixMode: options.mixMode,
+            transitionBeats: options.transitionBeats,
+            timeStretchBpm: options.timeStretchBpm,
+            crossfadeSec: options.crossfadeSec,
+            normalizeLufs: options.normalizeLufs,
+            coverImageUrl,
+            tracks: playable.map((t) => ({
+              title: t.title,
+              artist: t.artist,
+              audioUrl: t.audioUrl,
+              durationSec: t.durationSec,
+              bpm: t.bpm,
+            })),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || "Failed to start MP3 export.");
+        triggeredDownloadJobRef.current = null;
+        setMp3Job({
+          jobId: data.jobId,
+          status: data.status,
+          progress: typeof data.progress === "number" ? data.progress : 0,
+          message: data.message || "Preparing audio...",
+          filename: data.filename,
+          wantCue: options.alsoDownloadCue,
+        });
+      } catch (err: any) {
+        showNotice(err?.message || "Could not start MP3 320 kbps export.");
+      }
+    },
+    [mp3Job, showNotice]
+  );
 
   const handleSendToDeck = (track: FlowTrack, deck: "A" | "B") => {
     if (deck === "A") {
@@ -704,11 +1072,12 @@ export default function App() {
           </div>
         ) : activeTab === "playlists" && selectedPlaylist ? (
           <div className="space-y-8">
-            {/* Playlist Switcher Strip */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {playlists.map((pl) => {
+            {/* Playlist & Custom Crate Switcher Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {combinedPlaylists.map((pl) => {
                 const isSelected = pl.id === selectedPlaylist.id;
                 const isDefault = DEFAULT_PLAYLIST_IDS.includes(pl.id);
+                const isLocalCrate = pl.privacy === "local";
                 return (
                   <div
                     key={pl.id}
@@ -721,7 +1090,7 @@ export default function App() {
                         setSelectedPlaylistId(pl.id);
                       }
                     }}
-                    className={`group flex items-center gap-3.5 p-3 rounded-lg border transition-colors cursor-pointer ${
+                    className={`group flex items-center gap-3 p-3 rounded-lg border transition-colors cursor-pointer ${
                       isSelected
                         ? "bg-[#16161b] border-white/25"
                         : "bg-[#111114] border-white/[0.06] hover:border-white/15"
@@ -730,12 +1099,12 @@ export default function App() {
                     <PlaylistCollage
                       urls={pl.previewImageUrls}
                       alt={pl.name}
-                      className="w-12 h-12"
+                      className="w-11 h-11"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium text-zinc-100 truncate">{pl.name}</div>
                       <div className="text-xs text-zinc-400 font-mono truncate">
-                        {pl.tracks.length} cuts · {formatTotalRuntime(pl.totalDurationSec)}
+                        {pl.tracks.length} cuts{isLocalCrate ? " · Crate" : ""}
                         {pl.avgBpm ? ` · ${pl.avgBpm} BPM` : ""}
                       </div>
                     </div>
@@ -743,9 +1112,10 @@ export default function App() {
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleRemovePlaylist(pl.id);
+                          if (isLocalCrate) handleDeleteCrate(pl.id);
+                          else handleRemovePlaylist(pl.id);
                         }}
-                        title="Remove playlist"
+                        title={isLocalCrate ? "Delete crate" : "Remove playlist"}
                         className="p-1.5 text-zinc-500 hover:text-red-400 transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -754,6 +1124,15 @@ export default function App() {
                   </div>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => setShowCreateCrate(true)}
+                className="flex items-center justify-center gap-2 p-3 rounded-lg border border-dashed border-white/15 bg-transparent text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:border-white/30 transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                New Crate
+              </button>
             </div>
 
             {/* Selected Playlist Hero */}
@@ -815,14 +1194,16 @@ export default function App() {
                     Copy Link
                   </button>
 
-                  <button
-                    onClick={() => handleRefreshPlaylist(selectedPlaylist.id)}
-                    disabled={refreshingId === selectedPlaylist.id}
-                    className="px-4 py-2.5 rounded-lg border border-white/10 text-zinc-300 hover:bg-white/5 transition-colors text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === selectedPlaylist.id ? "animate-spin" : ""}`} />
-                    Sync
-                  </button>
+                  {selectedPlaylist.privacy !== "local" && (
+                    <button
+                      onClick={() => handleRefreshPlaylist(selectedPlaylist.id)}
+                      disabled={refreshingId === selectedPlaylist.id}
+                      className="px-4 py-2.5 rounded-lg border border-white/10 text-zinc-300 hover:bg-white/5 transition-colors text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === selectedPlaylist.id ? "animate-spin" : ""}`} />
+                      Sync
+                    </button>
+                  )}
 
                   <div ref={playlistExportMenuRef} className="relative">
                     <button
@@ -841,35 +1222,87 @@ export default function App() {
                     {showPlaylistExportMenu && (
                       <div
                         role="menu"
-                        className="absolute left-0 mt-1.5 w-56 rounded-lg border border-white/15 bg-[#16161b] py-1 shadow-2xl z-30"
+                        className="absolute left-0 mt-1.5 w-64 rounded-lg border border-white/15 bg-[#16161b] py-1 shadow-2xl z-30"
                       >
                         <button
                           type="button"
                           role="menuitem"
                           onClick={() => {
+                            setShowPlaylistExportMenu(false);
+                            setExportModalTarget({ playlist: selectedPlaylist, tracks: visibleTracks });
+                          }}
+                          className="w-full px-3.5 py-2 text-left hover:bg-amber-500/10 transition-colors flex flex-col gap-0.5"
+                        >
+                          <span className="text-xs font-medium text-amber-300">MP3 320 kbps Studio...</span>
+                          <span className="text-[11px] text-zinc-400">Custom crossfade, LUFS, Cover &amp; CUE</span>
+                        </button>
+                        <div className="my-1 border-t border-white/[0.08]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
                             const entries = visibleTracks.map((track) => ({ track, meta: null }));
-                            const file = exportSetOrderAsText(selectedPlaylist, entries, null, trackNotes);
+                            const file = exportSetOrderAsCue(selectedPlaylist, entries, 4);
                             setShowPlaylistExportMenu(false);
                             showNotice(`Downloaded ${file}.`);
                           }}
                           className="w-full px-3.5 py-2 text-left hover:bg-white/5 transition-colors flex flex-col gap-0.5"
                         >
-                          <span className="text-xs font-medium text-zinc-100">Final Set Sheet (.txt)</span>
-                          <span className="text-[11px] text-zinc-500">Timestamps, Camelot &amp; links</span>
+                          <span className="text-xs font-medium text-zinc-100">Cue Sheet (.cue)</span>
+                          <span className="text-[11px] text-zinc-500">Rekordbox / VLC chapter markers</span>
                         </button>
                         <button
                           type="button"
                           role="menuitem"
                           onClick={() => {
                             const entries = visibleTracks.map((track) => ({ track, meta: null }));
-                            const file = exportSetOrderAsCsv(selectedPlaylist, entries, trackNotes);
+                            const file = exportSetOrderAsRekordboxXml(
+                              selectedPlaylist,
+                              entries,
+                              hotCuesMap
+                            );
+                            setShowPlaylistExportMenu(false);
+                            showNotice(`Downloaded ${file}.`);
+                          }}
+                          className="w-full px-3.5 py-2 text-left hover:bg-white/5 transition-colors flex flex-col gap-0.5"
+                        >
+                          <span className="text-xs font-medium text-zinc-100">Rekordbox XML (.xml)</span>
+                          <span className="text-[11px] text-zinc-500">Tracks, BPM, Camelot &amp; Hot Cues</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const entries = visibleTracks.map((track) => ({ track, meta: null }));
+                            const file = exportSetOrderAsText(
+                              selectedPlaylist,
+                              entries,
+                              null,
+                              trackNotes,
+                              undefined,
+                              userMeta
+                            );
+                            setShowPlaylistExportMenu(false);
+                            showNotice(`Downloaded ${file}.`);
+                          }}
+                          className="w-full px-3.5 py-2 text-left hover:bg-white/5 transition-colors flex flex-col gap-0.5"
+                        >
+                          <span className="text-xs font-medium text-zinc-100">Final Set Sheet (.txt)</span>
+                          <span className="text-[11px] text-zinc-500">Timestamps, tags, notes &amp; links</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const entries = visibleTracks.map((track) => ({ track, meta: null }));
+                            const file = exportSetOrderAsCsv(selectedPlaylist, entries, trackNotes, userMeta);
                             setShowPlaylistExportMenu(false);
                             showNotice(`Downloaded ${file}.`);
                           }}
                           className="w-full px-3.5 py-2 text-left hover:bg-white/5 transition-colors flex flex-col gap-0.5"
                         >
                           <span className="text-xs font-medium text-zinc-100">Spreadsheet (.csv)</span>
-                          <span className="text-[11px] text-zinc-500">BPM, Camelot, WAV &amp; M4A URLs</span>
+                          <span className="text-[11px] text-zinc-500">BPM, Camelot, tags &amp; URLs</span>
                         </button>
                         <button
                           type="button"
@@ -950,6 +1383,18 @@ export default function App() {
                 </div>
 
                 <select
+                  value={tagFilter}
+                  onChange={(e) => setTagFilter(e.target.value)}
+                  aria-label="Filter by tag"
+                  className="rounded-lg border border-white/10 bg-[#131317] px-3 py-1.5 text-xs text-zinc-200 focus:border-zinc-400 focus:outline-none"
+                >
+                  <option value="all">All Tags</option>
+                  {PRESET_TRACK_TAGS.map((tag) => (
+                    <option key={tag} value={tag}>{tag}</option>
+                  ))}
+                </select>
+
+                <select
                   value={sortMode}
                   onChange={(e) => setSortMode(e.target.value as typeof sortMode)}
                   aria-label="Sort tracks"
@@ -957,6 +1402,8 @@ export default function App() {
                 >
                   <option value="session">Sort: Track Number</option>
                   <option value="original">Sort: Flow Order</option>
+                  <option value="bpm">Sort: BPM</option>
+                  <option value="key">Sort: Camelot Key</option>
                   <option value="plays">Sort: Most Played</option>
                   <option value="duration">Sort: Longest</option>
                 </select>
@@ -1036,6 +1483,11 @@ export default function App() {
                                   {onlyInThisList && comparisonPlaylist && (
                                     <span className="truncate">· Not in {comparisonPlaylist.name}</span>
                                   )}
+                                  {(userMeta[track.id]?.tags?.length ?? 0) > 0 && (
+                                    <span className="truncate text-amber-400/80">
+                                      · {userMeta[track.id].tags.join(", ")}
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -1100,12 +1552,70 @@ export default function App() {
 
                               {trackNotes[track.id] && (
                                 <div className="space-y-1.5 rounded-lg border border-amber-500/20 bg-amber-500/[0.04] p-3.5 max-w-3xl">
-                                  <div className="text-xs font-medium text-amber-400">DJ booth note</div>
+                                  <div className="text-xs font-medium text-amber-400">AI DJ booth note</div>
                                   <p className="text-xs leading-relaxed text-zinc-300">
                                     {trackNotes[track.id]}
                                   </p>
                                 </div>
                               )}
+
+                              {/* Editable Personal Tags, Note & Crate Assignment */}
+                              <div className="space-y-3 pt-2 border-t border-white/[0.05] max-w-3xl">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[11px] text-zinc-500 mr-1">Tags:</span>
+                                  {PRESET_TRACK_TAGS.map((tag) => {
+                                    const active = (userMeta[track.id]?.tags ?? []).includes(tag);
+                                    return (
+                                      <button
+                                        key={tag}
+                                        type="button"
+                                        onClick={() => handleToggleUserTag(track.id, tag)}
+                                        className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
+                                          active
+                                            ? "border-amber-400/60 bg-amber-500/20 text-amber-300"
+                                            : "border-white/10 text-zinc-400 hover:border-white/25 hover:text-zinc-200"
+                                        }`}
+                                      >
+                                        {tag}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+
+                                <label className="block space-y-1">
+                                  <span className="text-[11px] text-zinc-500">My booth note (saved locally)</span>
+                                  <textarea
+                                    rows={2}
+                                    value={userMeta[track.id]?.note ?? ""}
+                                    onChange={(e) => handleUpdateUserNote(track.id, e.target.value)}
+                                    placeholder="Cue point, transition idea, crowd reaction..."
+                                    className="w-full rounded-lg border border-white/10 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-400 focus:outline-none"
+                                  />
+                                </label>
+
+                                {customCrates.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-[11px] text-zinc-500 mr-1">Crates:</span>
+                                    {customCrates.map((crate) => {
+                                      const inCrate = crate.trackIds.includes(track.id);
+                                      return (
+                                        <button
+                                          key={crate.id}
+                                          type="button"
+                                          onClick={() => handleToggleTrackInCrate(crate.id, track)}
+                                          className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
+                                            inCrate
+                                              ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300"
+                                              : "border-white/10 text-zinc-400 hover:border-white/25 hover:text-zinc-200"
+                                          }`}
+                                        >
+                                          {inCrate ? `✓ ${crate.name}` : `+ ${crate.name}`}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
 
                               <div className="flex flex-wrap items-center gap-3 pt-1">
                                 <button
@@ -1166,179 +1676,96 @@ export default function App() {
             tracks={allUniqueTracks}
             deckATrack={deckATrack}
             deckBTrack={deckBTrack}
+            hotCuesMap={hotCuesMap}
+            onUpdateHotCues={handleUpdateHotCues}
             onSelectDeckA={setDeckATrack}
             onSelectDeckB={setDeckBTrack}
             onPauseGlobalPlayer={pauseGlobalPlayer}
           />
         ) : (
-          <div className="space-y-8">
-            <div className="border-b border-white/[0.08] pb-5 space-y-1">
-              <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">Set Order Sequencer</h1>
-              <p className="text-sm text-zinc-400">
-                Sequence the real tracks from{" "}
-                <span className="text-zinc-200">{selectedPlaylist?.name || "your playlist"}</span>{" "}
-                by energy curve and transition phrasing.
-              </p>
+          <SetOrderView
+            playlist={selectedPlaylist}
+            allTracks={allUniqueTracks}
+            currentTrack={currentTrack}
+            trackNotes={trackNotes}
+            userMeta={userMeta}
+            hotCuesMap={hotCuesMap}
+            savedSets={savedSets}
+            onSaveSet={handleSaveSet}
+            onDeleteSet={handleDeleteSet}
+            onPlayTrack={playTrack}
+            onSendToDeckB={(t) => handleSendToDeck(t, "B")}
+            onOpenMp3Export={(pl, tracks) => setExportModalTarget({ playlist: pl, tracks })}
+            onNotice={showNotice}
+          />
+        )}
+      </main>
+
+      {/* Create Custom Crate Modal */}
+      {showCreateCrate && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowCreateCrate(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl border border-white/10 bg-[#131317] p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-zinc-100">Create Custom Crate</h2>
+              <button
+                type="button"
+                onClick={() => setShowCreateCrate(false)}
+                className="p-1 text-zinc-500 hover:text-zinc-200"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-
-            <form onSubmit={handleSequenceSet} className="rounded-xl border border-white/[0.08] bg-[#131317] p-6 space-y-4">
-              <label className="block space-y-2">
-                <span className="text-xs font-medium text-zinc-300">Target energy curve or set direction</span>
-                <textarea
-                  rows={3}
-                  value={sequencePrompt}
-                  onChange={(e) => setSequencePrompt(e.target.value)}
-                  className="w-full rounded-lg border border-white/10 bg-[#0b0b0d] p-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-400 focus:outline-none"
-                />
-              </label>
-
-              {sequenceError && (
-                <div className="text-xs text-red-300">{sequenceError}</div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs font-mono text-zinc-500">
-                  Source: {selectedPlaylist?.tracks.length ?? 0} cuts · {selectedPlaylist?.name}
-                </span>
+            <p className="text-xs text-zinc-400">
+              Group favorite tracks from any imported Flow Music playlist into a local crate.
+            </p>
+            <form onSubmit={handleCreateCrate} className="space-y-3">
+              <input
+                type="text"
+                autoFocus
+                value={newCrateName}
+                onChange={(e) => setNewCrateName(e.target.value)}
+                placeholder="e.g. Saturday Peak Hours"
+                className="w-full rounded-lg border border-white/15 bg-[#0b0b0d] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-300 focus:outline-none"
+                required
+              />
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateCrate(false)}
+                  className="px-3 py-2 text-xs text-zinc-400 hover:text-zinc-200"
+                >
+                  Cancel
+                </button>
                 <button
                   type="submit"
-                  disabled={sequencing || !selectedPlaylist}
-                  className="px-5 py-2.5 rounded-lg bg-zinc-100 text-zinc-950 text-xs font-semibold hover:bg-white transition-colors disabled:opacity-40 flex items-center gap-2 whitespace-nowrap shrink-0"
+                  className="px-4 py-2 rounded-lg bg-zinc-100 text-zinc-950 text-xs font-semibold hover:bg-white"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {sequencing ? "Building order..." : "Sequence Tracks"}
+                  Create Crate
                 </button>
               </div>
             </form>
-
-            {sequenceResult && sequencedTracks.length > 0 && (
-              <section className="space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="max-w-2xl space-y-1">
-                    <h2 className="text-base font-semibold text-zinc-100">Suggested Running Order</h2>
-                    <p className="text-sm text-zinc-400">{sequenceResult.arcSummary}</p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div ref={exportMenuRef} className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setShowExportMenu((open) => !open)}
-                        aria-haspopup="menu"
-                        aria-expanded={showExportMenu}
-                        className="px-4 py-2 rounded-lg border border-white/15 bg-[#131317] text-zinc-200 hover:bg-white/5 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Export
-                        <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
-                      </button>
-
-                      {showExportMenu && selectedPlaylist && (
-                        <div
-                          role="menu"
-                          className="absolute right-0 mt-1.5 w-52 rounded-lg border border-white/15 bg-[#16161b] py-1 shadow-2xl z-30"
-                        >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              const file = exportSetOrderAsText(
-                                selectedPlaylist,
-                                sequencedTracks,
-                                sequenceResult,
-                                trackNotes,
-                                sequencePrompt
-                              );
-                              setShowExportMenu(false);
-                              showNotice(`Downloaded ${file}.`);
-                            }}
-                            className="w-full px-3.5 py-2 text-left hover:bg-white/5 transition-colors flex flex-col gap-0.5"
-                          >
-                            <span className="text-xs font-medium text-zinc-100">Formatted Text (.txt)</span>
-                            <span className="text-[11px] text-zinc-500">Booth sheet with timestamps</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              const file = exportSetOrderAsCsv(
-                                selectedPlaylist,
-                                sequencedTracks,
-                                trackNotes
-                              );
-                              setShowExportMenu(false);
-                              showNotice(`Downloaded ${file}.`);
-                            }}
-                            className="w-full px-3.5 py-2 text-left hover:bg-white/5 transition-colors flex flex-col gap-0.5"
-                          >
-                            <span className="text-xs font-medium text-zinc-100">Spreadsheet (.csv)</span>
-                            <span className="text-[11px] text-zinc-500">Columns for Rekordbox / sheets</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              const file = exportSetOrderAsM3u(selectedPlaylist, sequencedTracks);
-                              setShowExportMenu(false);
-                              showNotice(`Downloaded ${file}.`);
-                            }}
-                            className="w-full px-3.5 py-2 text-left hover:bg-white/5 transition-colors flex flex-col gap-0.5"
-                          >
-                            <span className="text-xs font-medium text-zinc-100">DJ Crate Playlist (.m3u)</span>
-                            <span className="text-[11px] text-zinc-500">Playable stream URLs</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <button
-                      onClick={() => {
-                        const ordered = sequencedTracks.map((x) => x.track);
-                        playTrack(ordered[0], ordered);
-                        showNotice("Queued sequenced running order.");
-                      }}
-                      className="px-4 py-2 rounded-lg bg-amber-500 text-zinc-950 text-xs font-semibold hover:bg-amber-400 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      Play This Order
-                    </button>
-                  </div>
-                </div>
-
-                <div className="divide-y divide-white/[0.06] border-t border-white/[0.08]">
-                  {sequencedTracks.map(({ track, meta }, i) => (
-                    <div
-                      key={track.id}
-                      onClick={() => playTrack(track, sequencedTracks.map((x) => x.track))}
-                      className="flex items-start gap-4 py-3.5 px-2 hover:bg-white/[0.03] transition-colors cursor-pointer"
-                    >
-                      <span className="text-xs font-mono text-zinc-500 pt-2 w-6 shrink-0">
-                        {String(i + 1).padStart(2, "0")}
-                      </span>
-                      <Artwork src={track.imageUrl} alt={track.title} className="w-10 h-10" />
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-medium text-zinc-100">{track.title}</span>
-                          {track.musicalKey && (
-                            <HarmonicBadge
-                              trackKey={track.musicalKey}
-                              referenceKey={i > 0 ? sequencedTracks[i - 1].track.musicalKey : null}
-                              isReference={i === 0}
-                              showRelation={i > 0}
-                            />
-                          )}
-                          {meta?.phase && <span className="text-xs text-amber-400">{meta.phase}</span>}
-                        </div>
-                        {meta?.note && <p className="text-xs text-zinc-400">{meta.note}</p>}
-                      </div>
-                      <span className="text-xs font-mono text-zinc-500 shrink-0 pt-2">{track.duration}</span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
           </div>
-        )}
-      </main>
+        </div>
+      )}
+
+      {/* MP3 320 kbps Export Studio Modal */}
+      {exportModalTarget && (
+        <ExportStudioModal
+          playlist={exportModalTarget.playlist}
+          tracks={exportModalTarget.tracks}
+          onClose={() => setExportModalTarget(null)}
+          onStartExport={(opts) =>
+            handleExportMp3WithOptions(exportModalTarget.playlist, exportModalTarget.tracks, opts)
+          }
+        />
+      )}
 
       {/* Import Playlist Modal */}
       {showImport && (
@@ -1401,11 +1828,96 @@ export default function App() {
         </div>
       )}
 
+      {/* Floating MP3 320 kbps Export Progress Banner */}
+      {mp3Job && (
+        <div
+          role="status"
+          className="fixed bottom-24 right-5 z-50 w-80 rounded-xl border border-white/15 bg-[#15151a]/95 backdrop-blur-xl p-3.5 shadow-2xl space-y-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5 min-w-0">
+              {mp3Job.status === "ready" ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              ) : mp3Job.status === "error" ? (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              ) : (
+                <Loader2 className="w-4 h-4 text-amber-400 animate-spin shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-zinc-100">
+                  {mp3Job.status === "ready"
+                    ? "MP3 320 kbps Ready"
+                    : mp3Job.status === "error"
+                      ? "MP3 Export Failed"
+                      : "Exporting MP3 320 kbps"}
+                </div>
+                <div className="text-[11px] font-mono text-zinc-400 truncate" title={mp3Job.filename}>
+                  {mp3Job.filename}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMp3Job(null)}
+              aria-label="Dismiss MP3 export status"
+              className="p-0.5 text-zinc-500 hover:text-zinc-200 transition-colors shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  mp3Job.status === "ready"
+                    ? "bg-emerald-400"
+                    : mp3Job.status === "error"
+                      ? "bg-rose-400"
+                      : "bg-amber-400"
+                }`}
+                style={{ width: `${Math.max(4, Math.min(100, mp3Job.progress || 0))}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+              <span className="truncate">
+                {mp3Job.status === "error" ? mp3Job.error || "Encoding error." : mp3Job.message}
+              </span>
+              <span className="font-mono tabular-nums shrink-0 text-zinc-300">
+                {mp3Job.status === "ready" && mp3Job.sizeBytes
+                  ? formatFileSize(mp3Job.sizeBytes)
+                  : `${Math.round(mp3Job.progress || 0)}%`}
+              </span>
+            </div>
+          </div>
+
+          {mp3Job.status === "ready" && (
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              <a
+                href={`/api/export/mp3/${encodeURIComponent(mp3Job.jobId)}/cue`}
+                download={mp3Job.filename.replace(/\.mp3$/i, ".cue")}
+                className="px-2.5 py-1.5 rounded-lg border border-white/15 text-zinc-200 text-[11px] font-medium hover:bg-white/5 transition-colors"
+              >
+                .CUE
+              </a>
+              <a
+                href={`/api/export/mp3/${encodeURIComponent(mp3Job.jobId)}/download`}
+                download={mp3Job.filename}
+                className="px-3 py-1.5 rounded-lg bg-zinc-100 text-zinc-950 text-[11px] font-semibold hover:bg-white transition-colors flex items-center gap-1.5"
+              >
+                <Download className="w-3 h-3" />
+                Download MP3
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Persistent Audio Player Bar */}
       <footer className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/[0.08] bg-[#0e0e12]/95 backdrop-blur-xl px-5 py-3">
-        <div className="max-w-6xl mx-auto flex flex-col md:flex-row items-center gap-3 md:gap-6">
+        <div className="max-w-[1400px] mx-auto flex flex-col md:flex-row items-center gap-3 md:gap-5">
           {/* Now Playing */}
-          <div className="flex items-center gap-3 w-full md:w-64 min-w-0">
+          <div className="flex items-center gap-3 w-full md:w-52 lg:w-56 min-w-0 shrink-0">
             <Artwork src={currentTrack?.imageUrl} alt={currentTrack?.title || "Now playing"} className="w-11 h-11" />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-medium text-zinc-100 truncate">
@@ -1423,7 +1935,7 @@ export default function App() {
           </div>
 
           {/* Transport + Scrubber */}
-          <div className="flex-1 w-full flex flex-col gap-1.5">
+          <div className="flex-1 w-full min-w-0 flex flex-col gap-1.5">
             <div className="flex items-center justify-center gap-5">
               <button
                 onClick={() => setIsShuffle((v) => !v)}
@@ -1475,8 +1987,21 @@ export default function App() {
             </div>
           </div>
 
-          {/* Filter Sweep + Spectrum + Volume */}
-          <div className="hidden lg:flex items-center justify-end gap-4 shrink-0">
+          {/* 3-Band EQ + Filter Sweep + Spectrum + Volume */}
+          <div className="hidden lg:flex items-center justify-end gap-3.5 shrink-0">
+            <div className="flex items-center gap-2 pr-3 border-r border-white/[0.08]">
+              {(["low", "mid", "high"] as const).map((band) => (
+                <EqBandKnob
+                  key={band}
+                  label={band.toUpperCase()}
+                  value={globalEq[band]}
+                  killed={globalEqKill[band]}
+                  onChange={(db) => setGlobalEq((prev) => ({ ...prev, [band]: db }))}
+                  onToggleKill={() => setGlobalEqKill((prev) => ({ ...prev, [band]: !prev[band] }))}
+                  size="sm"
+                />
+              ))}
+            </div>
             <FilterKnob
               value={globalFilter}
               enabled={globalFilterEnabled}
@@ -1487,7 +2012,9 @@ export default function App() {
               onToggleEnabled={() => setGlobalFilterEnabled((v) => !v)}
               size="sm"
             />
-            <SpectrumBar analyser={analyserRef.current} isPlaying={isPlaying} height={24} barCount={16} />
+            <div className="hidden xl:block">
+              <SpectrumBar analyser={analyserRef.current} isPlaying={isPlaying} height={24} barCount={16} />
+            </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 onClick={() => setIsMuted((m) => !m)}

@@ -1,5 +1,6 @@
 import type { FlowPlaylist, FlowTrack, SequenceResult } from "../types";
 import { parseCamelotKey } from "./camelot";
+import type { HotCue, TrackUserMeta } from "./djStorage";
 
 export interface SequencedEntry {
   track: FlowTrack;
@@ -10,7 +11,7 @@ export interface SequencedEntry {
   } | null;
 }
 
-function slugifyFilename(name: string): string {
+export function slugifyFilename(name: string): string {
   const slug = name
     .toLowerCase()
     .normalize("NFD")
@@ -31,10 +32,24 @@ function formatCumulativeTime(totalSeconds: number): string {
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
 }
 
+function formatCueTime(totalSeconds: number): string {
+  const safe = Math.max(0, totalSeconds);
+  const totalFrames = Math.round(safe * 75);
+  const frames = totalFrames % 75;
+  const totalSecs = Math.floor(totalFrames / 75);
+  const secs = totalSecs % 60;
+  const mins = Math.floor(totalSecs / 60);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}:${String(frames).padStart(2, "0")}`;
+}
+
 function csvCell(value: string | number | null | undefined): string {
   const raw = value === null || value === undefined ? "" : String(value);
   const escaped = raw.replace(/"/g, '""');
   return `"${escaped}"`;
+}
+
+function sanitizeCueText(value: string): string {
+  return value.replace(/["\r\n]+/g, " ").trim();
 }
 
 function triggerDownload(content: string, filename: string, mimeType: string): void {
@@ -54,9 +69,13 @@ export function exportSetOrderAsText(
   entries: SequencedEntry[],
   sequenceResult: SequenceResult | null,
   trackNotes: Record<string, string>,
-  directionPrompt?: string
+  directionPrompt?: string,
+  userMeta?: Record<string, TrackUserMeta>,
+  crossfadeSec = 0
 ): string {
-  const totalSec = entries.reduce((sum, e) => sum + (e.track.durationSec || 0), 0);
+  const rawTotal = entries.reduce((sum, e) => sum + (e.track.durationSec || 0), 0);
+  const overlap = Math.max(0, crossfadeSec) * Math.max(0, entries.length - 1);
+  const totalSec = Math.max(0, rawTotal - overlap);
   const dateStr = new Date().toISOString().slice(0, 10);
   const divider = "------------------------------------------------------------------------";
 
@@ -66,7 +85,7 @@ export function exportSetOrderAsText(
     `Curator:       ${playlist.creator}`,
     `Source:        ${playlist.sourceUrl}`,
     `Tracks:        ${entries.length}`,
-    `Total Runtime: ${formatCumulativeTime(totalSec)}`,
+    `Total Runtime: ${formatCumulativeTime(totalSec)}${crossfadeSec > 0 ? ` (${crossfadeSec}s crossfade)` : ""}`,
     `Exported:      ${dateStr}`,
   ];
 
@@ -95,11 +114,13 @@ export function exportSetOrderAsText(
         : track.musicalKey
       : null;
 
+    const uMeta = userMeta?.[track.id];
     const metaParts = [
       track.bpm ? `${track.bpm} BPM` : null,
       keyText,
       track.genre || null,
       track.duration || null,
+      uMeta?.tags?.length ? `[${uMeta.tags.join(", ")}]` : null,
     ].filter(Boolean);
 
     lines.push(
@@ -113,7 +134,10 @@ export function exportSetOrderAsText(
     }
     const boothNote = trackNotes[track.id];
     if (boothNote) {
-      lines.push(`    Booth note: ${boothNote}`);
+      lines.push(`    AI note: ${boothNote}`);
+    }
+    if (uMeta?.note?.trim()) {
+      lines.push(`    My note: ${uMeta.note.trim()}`);
     }
     if (track.audioUrl) {
       lines.push(`    Stream: ${track.audioUrl}`);
@@ -121,7 +145,7 @@ export function exportSetOrderAsText(
     lines.push(`    Link: ${track.flowUrl}`);
     lines.push("");
 
-    elapsed += track.durationSec || 0;
+    elapsed += Math.max(0, (track.durationSec || 0) - (index < entries.length - 1 ? crossfadeSec : 0));
   });
 
   const filename = `${slugifyFilename(playlist.name)}-dj-set-final.txt`;
@@ -132,7 +156,9 @@ export function exportSetOrderAsText(
 export function exportSetOrderAsCsv(
   playlist: FlowPlaylist,
   entries: SequencedEntry[],
-  trackNotes: Record<string, string>
+  trackNotes: Record<string, string>,
+  userMeta?: Record<string, TrackUserMeta>,
+  crossfadeSec = 0
 ): string {
   const headers = [
     "Position",
@@ -143,10 +169,12 @@ export function exportSetOrderAsCsv(
     "Key",
     "Camelot",
     "Style",
+    "Tags",
     "Duration",
     "Phase",
     "Transition Note",
-    "Booth Note",
+    "AI Booth Note",
+    "Personal Note",
     "Audio Stream URL",
     "WAV URL",
     "Flow URL",
@@ -157,6 +185,7 @@ export function exportSetOrderAsCsv(
 
   entries.forEach(({ track, meta }, index) => {
     const camelot = parseCamelotKey(track.musicalKey);
+    const uMeta = userMeta?.[track.id];
     rows.push(
       [
         index + 1,
@@ -167,10 +196,12 @@ export function exportSetOrderAsCsv(
         track.musicalKey ?? "",
         camelot?.code ?? "",
         track.genre,
+        uMeta?.tags?.join("; ") ?? "",
         track.duration,
         meta?.phase ?? "",
         meta?.note ?? "",
         trackNotes[track.id] ?? "",
+        uMeta?.note ?? "",
         track.audioUrl ?? "",
         track.wavUrl ?? "",
         track.flowUrl,
@@ -178,7 +209,7 @@ export function exportSetOrderAsCsv(
         .map(csvCell)
         .join(",")
     );
-    elapsed += track.durationSec || 0;
+    elapsed += Math.max(0, (track.durationSec || 0) - (index < entries.length - 1 ? crossfadeSec : 0));
   });
 
   // Prefix UTF-8 BOM so Excel preserves em-dashes and accented characters cleanly.
@@ -205,5 +236,104 @@ export function exportSetOrderAsM3u(
 
   const filename = `${slugifyFilename(playlist.name)}-dj-set-final.m3u`;
   triggerDownload(lines.join("\n"), filename, "audio/x-mpegurl;charset=utf-8");
+  return filename;
+}
+
+export function exportSetOrderAsCue(
+  playlist: FlowPlaylist,
+  entries: SequencedEntry[],
+  crossfadeSec = 0,
+  targetMp3Filename?: string
+): string {
+  const mp3Name =
+    targetMp3Filename || `${slugifyFilename(playlist.name)}-dj-set-final-320kbps.mp3`;
+  const lines: string[] = [
+    `REM GENRE "Electronic"`,
+    `REM DATE "${new Date().getFullYear()}"`,
+    `REM COMMENT "Generated by Flow Studio (${crossfadeSec}s crossfade)"`,
+    `PERFORMER "${sanitizeCueText(playlist.creator || "Flow Studio")}"`,
+    `TITLE "${sanitizeCueText(playlist.name)}"`,
+    `FILE "${sanitizeCueText(mp3Name)}" MP3`,
+  ];
+
+  let elapsed = 0;
+  entries.forEach(({ track }, idx) => {
+    const num = String(idx + 1).padStart(2, "0");
+    lines.push(`  TRACK ${num} AUDIO`);
+    lines.push(`    TITLE "${sanitizeCueText(track.title)}"`);
+    lines.push(`    PERFORMER "${sanitizeCueText(track.artist || playlist.creator)}"`);
+    lines.push(`    INDEX 01 ${formatCueTime(elapsed)}`);
+    elapsed += Math.max(0, (track.durationSec || 0) - (idx < entries.length - 1 ? crossfadeSec : 0));
+  });
+
+  const filename = `${slugifyFilename(playlist.name)}-dj-set-final.cue`;
+  triggerDownload(lines.join("\r\n") + "\r\n", filename, "text/plain;charset=utf-8");
+  return filename;
+}
+
+function escapeXml(raw: string | number | null | undefined): string {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+export function exportSetOrderAsRekordboxXml(
+  playlist: FlowPlaylist,
+  entries: SequencedEntry[],
+  hotCuesMap: Record<string, HotCue[]> = {}
+): string {
+  const collectionXml = entries
+    .map(({ track }, idx) => {
+      const trackId = idx + 1;
+      const camelot = parseCamelotKey(track.musicalKey);
+      const tonality = camelot?.code || track.musicalKey || "";
+      const bpm = track.bpm ?? 126;
+      const totalSec = Math.max(0, Math.round(track.durationSec || 0));
+      const cues = hotCuesMap[track.id] ?? [];
+      const cueXml = cues
+        .map(
+          (c) =>
+            `      <POSITION_MARK Name="Cue ${c.slot}" Type="0" Start="${c.timeSec.toFixed(3)}" Num="${c.slot - 1}" />`
+        )
+        .join("\n");
+      const tempoXml = `      <TEMPO Inizio="0.000" Bpm="${bpm.toFixed(2)}" Metro="4/4" Battito="1" />`;
+
+      return [
+        `    <TRACK TrackID="${trackId}" Name="${escapeXml(track.title)}" Artist="${escapeXml(track.artist || playlist.creator)}" Genre="${escapeXml(track.genre)}" TotalTime="${totalSec}" AverageBpm="${bpm.toFixed(2)}" Tonality="${escapeXml(tonality)}" Location="${escapeXml(track.audioUrl || track.flowUrl)}">`,
+        tempoXml,
+        cueXml,
+        `    </TRACK>`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+    })
+    .join("\n");
+
+  const playlistTracksXml = entries
+    .map((_, idx) => `        <TRACK Key="${idx + 1}" />`)
+    .join("\n");
+
+  const xml = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<DJ_PLAYLISTS Version="1.0.0">`,
+    `  <PRODUCT Name="Flow Studio" Version="1.0.0" Company="Flow Music Studio" />`,
+    `  <COLLECTION Entries="${entries.length}">`,
+    collectionXml,
+    `  </COLLECTION>`,
+    `  <PLAYLISTS>`,
+    `    <NODE Type="0" Name="ROOT" Count="1">`,
+    `      <NODE Name="${escapeXml(playlist.name)}" Type="1" KeyType="0" Entries="${entries.length}">`,
+    playlistTracksXml,
+    `      </NODE>`,
+    `    </NODE>`,
+    `  </PLAYLISTS>`,
+    `</DJ_PLAYLISTS>`,
+  ].join("\n");
+
+  const filename = `${slugifyFilename(playlist.name)}-rekordbox.xml`;
+  triggerDownload(xml, filename, "application/xml;charset=utf-8");
   return filename;
 }
