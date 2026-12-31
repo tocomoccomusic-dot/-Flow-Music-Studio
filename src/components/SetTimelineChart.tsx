@@ -51,6 +51,8 @@ function relationStroke(rel: HarmonicRelation | null | undefined): string {
 
 function curveLabel(curve: TransitionCurveType, isEs: boolean): string {
   switch (curve) {
+    case "troxler":
+      return isEs ? "Seth Troxler Rotativo" : "Seth Troxler Rotary";
     case "bass-swap":
       return isEs ? "Corte bajos" : "Bass Swap";
     case "smooth":
@@ -131,9 +133,9 @@ export function SetTimelineChart({
         const prevBlock = blocks[i - 1];
         const pairKey = transitionPairKey(prevBlock.track.id, track.id);
         const ov = transitionOverrides[pairKey];
-        const curve: TransitionCurveType = ov?.curve ?? "bass-swap";
+        const curve: TransitionCurveType = ov?.curve ?? "troxler";
         const bpm = prevBlock.track.bpm ?? track.bpm ?? 126;
-        const beats = curve === "drop" ? 1 : ov?.beats ?? 16;
+        const beats = curve === "drop" ? 1 : ov?.beats ?? 64;
         const rawOverlap = curve === "drop" ? 0.5 : (beats * 60) / Math.max(60, bpm);
         const maxSafe = Math.min(prevBlock.playDurSec, playDurSec) * 0.45;
         const overlapSec = Math.max(0.5, Math.min(maxSafe, rawOverlap));

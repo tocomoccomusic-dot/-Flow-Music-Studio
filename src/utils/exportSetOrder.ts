@@ -271,6 +271,49 @@ export function exportSetOrderAsCue(
   return filename;
 }
 
+export interface LiveMixCueEntry {
+  track: FlowTrack;
+  deck: "A" | "B";
+  startedAtSec: number;
+  bpm: number;
+  keyLabel?: string | null;
+}
+
+export function buildLiveMixCueString(
+  entries: LiveMixCueEntry[],
+  mp3Filename: string,
+  mixTitle = "Flow Studio Live Mix"
+): string {
+  const lines: string[] = [
+    `REM GENRE "Electronic"`,
+    `REM DATE "${new Date().getFullYear()}"`,
+    `REM COMMENT "Recorded live in Flow Studio"`,
+    `PERFORMER "Flow Studio"`,
+    `TITLE "${sanitizeCueText(mixTitle)}"`,
+    `FILE "${sanitizeCueText(mp3Filename)}" MP3`,
+  ];
+
+  const sorted = [...entries].sort((a, b) => a.startedAtSec - b.startedAtSec);
+  sorted.forEach((entry, idx) => {
+    const num = String(idx + 1).padStart(2, "0");
+    lines.push(`  TRACK ${num} AUDIO`);
+    lines.push(`    TITLE "${sanitizeCueText(entry.track.title)}"`);
+    lines.push(`    PERFORMER "${sanitizeCueText(entry.track.artist || "Flow Studio")}"`);
+    lines.push(`    REM DECK "${entry.deck}"`);
+    lines.push(`    REM BPM "${entry.bpm.toFixed(1)}"`);
+    if (entry.keyLabel) {
+      lines.push(`    REM KEY "${sanitizeCueText(entry.keyLabel)}"`);
+    }
+    lines.push(`    INDEX 01 ${formatCueTime(entry.startedAtSec)}`);
+  });
+
+  return lines.join("\r\n") + "\r\n";
+}
+
+export function downloadTextFile(content: string, filename: string): void {
+  triggerDownload(content, filename, "text/plain;charset=utf-8");
+}
+
 function escapeXml(raw: string | number | null | undefined): string {
   return String(raw ?? "")
     .replace(/&/g, "&amp;")

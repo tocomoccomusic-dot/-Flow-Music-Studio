@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pause, Play, RotateCcw, SlidersHorizontal, X } from "lucide-react";
+import { BookmarkPlus, Check, Layers, Pause, Play, RotateCcw, SlidersHorizontal, Trash2, X } from "lucide-react";
 import type { FlowTrack } from "../types";
 import {
+  BUILT_IN_TRANSITION_TEMPLATES,
+  loadCustomTransitionTemplates,
+  saveCustomTransitionTemplates,
   transitionPairKey,
   type TrackMixPoints,
   type TransitionCurveType,
   type TransitionOverride,
+  type TransitionTemplate,
 } from "../utils/djStorage";
 import { decodeTrackWaveform } from "../utils/waveform";
 import { useI18n } from "../utils/i18n";
@@ -18,11 +22,13 @@ interface TransitionEditorModalProps {
   transitionOverrides: Record<string, TransitionOverride>;
   onUpdateMixPoints: (trackId: string, points: TrackMixPoints) => void;
   onUpdateTransitionOverride: (pairKey: string, override: TransitionOverride) => void;
+  onBatchUpdateTransitionOverrides?: (updates: Record<string, TransitionOverride>) => void;
   onClose: () => void;
 }
 
-const BEAT_OPTIONS: Array<8 | 16 | 32 | 64> = [8, 16, 32, 64];
+const BEAT_OPTIONS: Array<8 | 16 | 32 | 64 | 96> = [8, 16, 32, 64, 96];
 const CURVE_OPTIONS: Array<{ id: TransitionCurveType; label: string; desc: string }> = [
+  { id: "troxler", label: "Seth Troxler", desc: "Warm 3-band rotary blend (≥30s recommended)" },
   { id: "bass-swap", label: "Bass Swap", desc: "220 Hz low-end switch at midpoint" },
   { id: "smooth", label: "Smooth", desc: "Equal-power full-range blend" },
   { id: "filter-cut", label: "Filter Cut", desc: "Outgoing high-pass sweep into B" },
@@ -212,12 +218,20 @@ export function TransitionEditorModal({
   transitionOverrides,
   onUpdateMixPoints,
   onUpdateTransitionOverride,
+  onBatchUpdateTransitionOverrides,
   onClose,
 }: TransitionEditorModalProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const isEs = lang === "es";
   const maxPairIdx = Math.max(0, tracks.length - 2);
   const [pairIdx, setPairIdx] = useState(Math.min(maxPairIdx, Math.max(0, initialIndex)));
   const [peaksMap, setPeaksMap] = useState<Record<string, number[]>>({});
+  const [customTemplates, setCustomTemplates] = useState<TransitionTemplate[]>(() =>
+    loadCustomTransitionTemplates()
+  );
+  const [showSaveTemplate, setShowSaveTemplate] = useState(false);
+  const [templateName, setTemplateName] = useState("");
+  const [appliedAllCount, setAppliedAllCount] = useState<number | null>(null);
 
   // Real-time Web Audio preview state
   const [isPreviewing, setIsPreviewing] = useState(false);
@@ -243,13 +257,13 @@ export function TransitionEditorModal({
   const override: TransitionOverride = useMemo(
     () =>
       (key && transitionOverrides[key]) || {
-        beats: 16,
-        curve: "bass-swap",
+        beats: 64,
+        curve: "troxler",
       },
     [key, transitionOverrides]
   );
 
-  const defaultOutA = Math.max(12, (trackA?.durationSec || 180) - 16);
+  const defaultOutA = Math.max(12, (trackA?.durationSec || 180) - 8);
   const mixOutA = trackA ? mixPointsMap[trackA.id]?.mixOutSec ?? defaultOutA : 0;
   const mixInB = trackB ? mixPointsMap[trackB.id]?.mixInSec ?? 0 : 0;
   const effBpm = trackA?.bpm ?? trackB?.bpm ?? 126;
@@ -362,8 +376,11 @@ export function TransitionEditorModal({
     lowA.gain.setValueAtTime(0, now);
     highA.frequency.setValueAtTime(20, now);
     gainA.gain.setValueAtTime(1, now);
-    lowB.gain.setValueAtTime(override.curve === "bass-swap" ? -24 : 0, now);
-    highB.frequency.setValueAtTime(20, now);
+    lowB.gain.setValueAtTime(
+      override.curve === "bass-swap" || override.curve === "troxler" ? -24 : 0,
+      now
+    );
+    highB.frequency.setValueAtTime(override.curve === "troxler" ? 560 : 20, now);
     gainB.gain.setValueAtTime(0, now);
 
     const aEl = audioARef.current;
@@ -371,8 +388,20 @@ export function TransitionEditorModal({
     aEl.currentTime = startA;
     bEl.currentTime = startB;
 
-    const bpmRatio =
-      trackA.bpm && trackB.bpm ? Math.max(0.92, Math.min(1.08, trackA.bpm / trackB.bpm)) : 1;
+    let bpmRatio = 1;
+    if (trackA.bpm && trackB.bpm && trackA.bpm > 0 && trackB.bpm > 0) {
+      let normB = trackB.bpm;
+      for (const cand of [normB * 0.5, normB, normB * 2]) {
+        if (
+          cand >= 60 &&
+          cand <= 200 &&
+          Math.abs(Math.log2(trackA.bpm / cand)) < Math.abs(Math.log2(trackA.bpm / normB))
+        ) {
+          normB = cand;
+        }
+      }
+      bpmRatio = Math.max(0.65, Math.min(1.55, trackA.bpm / Math.max(40, normB)));
+    }
     aEl.playbackRate = 1;
     bEl.playbackRate = bpmRatio;
 
@@ -400,7 +429,20 @@ export function TransitionEditorModal({
       if (bStarted) {
         const mixT = Math.max(0, Math.min(1, (elapsedSec - leadInSec) / Math.max(0.3, overlapSec)));
         const tNow = ctx.currentTime;
-        if (override.curve === "smooth") {
+        if (override.curve === "troxler") {
+          // Seth Troxler rotary preview: airy HPF intro (0–48%), warm bass swap (36–72%), long tail-out (62–100%)
+          const airInT = Math.max(0, Math.min(1, mixT / 0.48));
+          const bassOutT = Math.max(0, Math.min(1, (mixT - 0.36) / 0.32));
+          const bassInT = Math.max(0, Math.min(1, (mixT - 0.42) / 0.30));
+          const outFadeT = Math.max(0, Math.min(1, (mixT - 0.62) / 0.38));
+
+          highB.frequency.setTargetAtTime(20 + (1 - airInT) * 540, tNow, 0.05);
+          highA.frequency.setTargetAtTime(20 + outFadeT * 420, tNow, 0.05);
+          lowA.gain.setTargetAtTime(-24 * bassOutT, tNow, 0.05);
+          lowB.gain.setTargetAtTime(-24 * (1 - bassInT), tNow, 0.05);
+          gainA.gain.setTargetAtTime(Math.cos(outFadeT * Math.PI * 0.5), tNow, 0.04);
+          gainB.gain.setTargetAtTime(Math.sin(Math.min(1, mixT / 0.55) * Math.PI * 0.5), tNow, 0.04);
+        } else if (override.curve === "smooth") {
           gainA.gain.setTargetAtTime(Math.cos(mixT * Math.PI * 0.5), tNow, 0.03);
           gainB.gain.setTargetAtTime(Math.sin(mixT * Math.PI * 0.5), tNow, 0.03);
         } else if (override.curve === "filter-cut") {
@@ -600,6 +642,152 @@ export function TransitionEditorModal({
                   </div>
                 </div>
 
+                {/* Transition Templates (Plantillas de Transición) */}
+                <div className="rounded-lg border border-white/[0.08] bg-[#0b0b0d] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+                      <Layers className="w-3.5 h-3.5 text-amber-400" />
+                      <span>{t("transitionTemplates")}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowSaveTemplate((v) => !v)}
+                        className="px-2.5 py-1 rounded-md border border-white/10 text-[11px] text-zinc-300 hover:bg-white/5 transition-colors flex items-center gap-1"
+                      >
+                        <BookmarkPlus className="w-3 h-3" />
+                        {t("saveTemplate")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updates: Record<string, TransitionOverride> = {};
+                          for (let i = 0; i < tracks.length - 1; i++) {
+                            const pKey = transitionPairKey(tracks[i].id, tracks[i + 1].id);
+                            updates[pKey] = { beats: override.beats, curve: override.curve };
+                          }
+                          if (onBatchUpdateTransitionOverrides) {
+                            onBatchUpdateTransitionOverrides(updates);
+                          } else {
+                            Object.entries(updates).forEach(([k, ov]) =>
+                              onUpdateTransitionOverride(k, ov)
+                            );
+                          }
+                          setAppliedAllCount(tracks.length - 1);
+                          window.setTimeout(() => setAppliedAllCount(null), 2200);
+                        }}
+                        className="px-2.5 py-1 rounded-md border border-amber-500/40 bg-amber-500/10 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 transition-colors flex items-center gap-1"
+                      >
+                        {appliedAllCount !== null ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-300" />
+                            <span>
+                              {isEs
+                                ? `Aplicado (${appliedAllCount})`
+                                : `Applied (${appliedAllCount})`}
+                            </span>
+                          </>
+                        ) : (
+                          <span>{t("applyToEntireSet")}</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showSaveTemplate && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = templateName.trim();
+                        if (!trimmed) return;
+                        const tpl: TransitionTemplate = {
+                          id: `tpl-custom-${Date.now()}`,
+                          name: trimmed,
+                          description: `${override.curve === "drop" ? "Drop" : `${override.beats}b`} · ${override.curve}`,
+                          beats: override.beats,
+                          curve: override.curve,
+                        };
+                        const next = [...customTemplates, tpl];
+                        setCustomTemplates(next);
+                        saveCustomTransitionTemplates(next);
+                        setTemplateName("");
+                        setShowSaveTemplate(false);
+                      }}
+                      className="flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={templateName}
+                        onChange={(e) => setTemplateName(e.target.value)}
+                        placeholder={isEs ? "Nombre de plantilla (ej. Deep 32b)" : "Template name (e.g. Deep 32b)"}
+                        className="flex-1 rounded-md border border-white/15 bg-[#131317] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 rounded-md bg-amber-400 text-zinc-950 text-xs font-semibold hover:bg-amber-300"
+                      >
+                        {isEs ? "Guardar" : "Save"}
+                      </button>
+                    </form>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {[...BUILT_IN_TRANSITION_TEMPLATES, ...customTemplates].map((tpl) => {
+                      const active =
+                        override.beats === tpl.beats && override.curve === tpl.curve;
+                      const label = isEs && tpl.nameEs ? tpl.nameEs : tpl.name;
+                      const desc = isEs && tpl.descriptionEs ? tpl.descriptionEs : tpl.description;
+                      return (
+                        <div
+                          key={tpl.id}
+                          className={`group relative rounded-lg border p-2 transition-colors ${
+                            active
+                              ? "border-amber-400/60 bg-amber-500/15"
+                              : "border-white/[0.08] bg-[#131317] hover:border-white/25"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            title={desc}
+                            onClick={() =>
+                              onUpdateTransitionOverride(key, {
+                                beats: tpl.beats,
+                                curve: tpl.curve,
+                              })
+                            }
+                            className="w-full text-left space-y-0.5 pr-4"
+                          >
+                            <div
+                              className={`text-xs font-medium truncate ${
+                                active ? "text-amber-200" : "text-zinc-200"
+                              }`}
+                            >
+                              {label}
+                            </div>
+                            <div className="text-[10px] font-mono text-zinc-500">
+                              {tpl.curve === "drop" ? "Drop" : `${tpl.beats}b · ${tpl.curve}`}
+                            </div>
+                          </button>
+                          {!tpl.builtIn && (
+                            <button
+                              type="button"
+                              aria-label={`Delete ${tpl.name}`}
+                              onClick={() => {
+                                const next = customTemplates.filter((x) => x.id !== tpl.id);
+                                setCustomTemplates(next);
+                                saveCustomTransitionTemplates(next);
+                              }}
+                              className="absolute top-1.5 right-1.5 p-0.5 text-zinc-500 hover:text-rose-400"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Live Transition Preview Bar */}
                 <div className="rounded-lg border border-white/10 bg-[#0b0b0d] p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -613,7 +801,7 @@ export function TransitionEditorModal({
                         onClick={() => {
                           onUpdateMixPoints(trackA.id, { ...mixPointsMap[trackA.id], mixOutSec: undefined });
                           onUpdateMixPoints(trackB.id, { ...mixPointsMap[trackB.id], mixInSec: undefined });
-                          onUpdateTransitionOverride(key, { beats: 16, curve: "bass-swap" });
+                          onUpdateTransitionOverride(key, { beats: 64, curve: "troxler" });
                         }}
                         className="px-2.5 py-1.5 rounded-lg border border-white/10 text-[11px] text-zinc-400 hover:text-zinc-100 flex items-center gap-1"
                       >

@@ -10,6 +10,7 @@ interface BeatmatchViewProps {
   rateB: number;
   titleA: string;
   titleB: string;
+  compact?: boolean;
 }
 
 export function BeatmatchView({
@@ -21,6 +22,7 @@ export function BeatmatchView({
   rateB,
   titleA,
   titleB,
+  compact = false,
 }: BeatmatchViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -48,7 +50,7 @@ export function BeatmatchView({
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(240, container.clientWidth);
-    const height = 96;
+    const height = compact ? 68 : 96;
     if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
@@ -61,7 +63,7 @@ export function BeatmatchView({
 
     const halfWinSec = 5.5; // ±5.5 seconds around playhead
     const centerX = width * 0.5;
-    const laneH = 40;
+    const laneH = compact ? 28 : 40;
 
     const drawLane = (
       yTop: number,
@@ -112,19 +114,20 @@ export function BeatmatchView({
     };
 
     // Lane divider
+    const midY = height * 0.5;
     ctx.fillStyle = "rgba(255,255,255,0.08)";
-    ctx.fillRect(0, 47.5, width, 1);
+    ctx.fillRect(0, midY - 0.5, width, 1);
 
-    drawLane(4, analysisA, timeA, rateA, "#e4e4e7", "rgba(228, 228, 231, 0.45)");
-    drawLane(52, analysisB, timeB, rateB, "#f59e0b", "rgba(245, 158, 11, 0.45)");
+    drawLane(3, analysisA, timeA, rateA, "#e4e4e7", "rgba(228, 228, 231, 0.45)");
+    drawLane(midY + 3, analysisB, timeB, rateB, "#f59e0b", "rgba(245, 158, 11, 0.45)");
 
     // Center playhead crosshair
     ctx.fillStyle = isLocked ? "#10b981" : "#ffffff";
     ctx.fillRect(Math.round(centerX) - 1, 0, 2, height);
-  }, [analysisA, analysisB, timeA, timeB, rateA, rateB, isLocked]);
+  }, [analysisA, analysisB, timeA, timeB, rateA, rateB, isLocked, compact]);
 
   return (
-    <section className="rounded-xl border border-white/[0.08] bg-[#131317] p-4 space-y-2.5">
+    <section className={`rounded-xl border border-white/[0.08] bg-[#131317] ${compact ? "px-3.5 py-2.5 space-y-1.5" : "p-4 space-y-2.5"}`}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-medium text-zinc-200">Beatmatch Parallel Grid</span>
@@ -143,9 +146,9 @@ export function BeatmatchView({
 
       <div
         ref={containerRef}
-        className="w-full h-24 rounded-lg border border-white/[0.08] bg-[#0b0b0d] overflow-hidden"
+        className={`w-full ${compact ? "h-[68px]" : "h-24"} rounded-lg border border-white/[0.08] bg-[#0b0b0d] overflow-hidden`}
       >
-        <canvas ref={canvasRef} className="block w-full h-24" />
+        <canvas ref={canvasRef} className={`block w-full ${compact ? "h-[68px]" : "h-24"}`} />
       </div>
     </section>
   );

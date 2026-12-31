@@ -1,0 +1,181 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Strict single-organizer admin gate (no /admins fallback)
+    function isAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email == 'tocomoccomusic@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDni(dni) {
+      return dni is string && dni.size() >= 7 && dni.size() <= 9 && dni.matches('^[0-9]{7,9}$');
+    }
+
+    function isValidSlotId(slotId) {
+      return slotId is string && slotId.size() >= 1 && slotId.size() <= 4 && slotId.matches('^[1-9][0-9]{0,3}$');
+    }
+
+    function isValidGuestEntry(data) {
+      return data.keys().hasAll(['nombre', 'apellido', 'dni', 'acompanante', 'mayor18', 'entered', 'slot', 'createdAt']) &&
+        data.keys().hasOnly(['nombre', 'apellido', 'dni', 'acompanante', 'mayor18', 'entered', 'slot', 'createdAt', 'enteredAt']) &&
+        data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 50 &&
+        data.apellido is string && data.apellido.size() >= 1 && data.apellido.size() <= 50 &&
+        data.dni is string && isValidDni(data.dni) &&
+        data.acompanante is string && data.acompanante.size() >= 1 && data.acompanante.size() <= 100 &&
+        data.mayor18 is bool &&
+        data.entered is bool &&
+        data.slot is int && data.slot >= 1 && data.slot <= 5000 &&
+        data.createdAt is timestamp &&
+        (!('enteredAt' in data) || data.enteredAt == null || data.enteredAt is timestamp);
+    }
+
+    function isValidEventMeta(data) {
+      return data.keys().hasAll(['isOpen', 'cupo', 'count', 'appsScriptUrl', 'updatedAt']) &&
+        data.keys().hasOnly(['isOpen', 'cupo', 'count', 'appsScriptUrl', 'updatedAt']) &&
+        data.isOpen is bool &&
+        data.cupo is int && data.cupo >= 1 && data.cupo <= 5000 &&
+        data.count is int && data.count >= 0 && data.count <= 5000 &&
+        data.appsScriptUrl is string && data.appsScriptUrl.size() <= 300 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGuestSlot(data) {
+      return data.keys().hasAll(['active', 'createdAt']) &&
+        data.keys().hasOnly(['active', 'createdAt']) &&
+        data.active is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function metaExists() {
+      return exists(/databases/$(database)/documents/eventMeta/egipcio-3-enero);
+    }
+
+    function metaData() {
+      return get(/databases/$(database)/documents/eventMeta/egipcio-3-enero).data;
+    }
+
+    function activeCupo() {
+      return metaExists() ? metaData().cupo : 100;
+    }
+
+    function isNextExpectedSlot(slotNum) {
+      return !metaExists()
+        ? slotNum == 1
+        : (metaData().isOpen == true && slotNum == metaData().get('count', 0) + 1);
+    }
+
+    function isGuestlistAcceptingSignups(slotNum) {
+      return isNextExpectedSlot(slotNum) &&
+        slotNum >= 1 &&
+        slotNum <= activeCupo() &&
+        getAfter(/databases/$(database)/documents/eventMeta/egipcio-3-enero).data.count == slotNum &&
+        !exists(/databases/$(database)/documents/slots/$(string(slotNum))) &&
+        existsAfter(/databases/$(database)/documents/slots/$(string(slotNum)));
+    }
+
+    // --- Collection: /guestlist/{dni} ---
+    match /guestlist/{dni} {
+      allow get: if isAdmin() && isValidDni(dni);
+      allow list: if isAdmin();
+      allow delete: if isAdmin() && isValidDni(dni);
+
+      allow create: if isValidDni(dni) &&
+        isValidGuestEntry(incoming()) &&
+        incoming().dni == dni &&
+        incoming().mayor18 == true &&
+        incoming().entered == false &&
+        (!('enteredAt' in incoming()) || incoming().enteredAt == null) &&
+        incoming().createdAt == request.time &&
+        isGuestlistAcceptingSignups(incoming().slot);
+
+      allow update: if isValidGuestEntry(incoming()) &&
+        isAdmin() &&
+        isValidDni(dni) &&
+        incoming().dni == existing().dni &&
+        incoming().slot == existing().slot &&
+        incoming().createdAt == existing().createdAt &&
+        (!('enteredAt' in incoming()) || incoming().enteredAt == null || incoming().enteredAt == request.time || incoming().enteredAt == existing().get('enteredAt', null)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['entered', 'enteredAt', 'nombre', 'apellido', 'acompanante', 'mayor18']);
+    }
+
+    // --- Collection: /slots/{slotId} (Zero-PII capacity reservation) ---
+    match /slots/{slotId} {
+      allow get: if isValidSlotId(slotId);
+      allow list: if false;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidSlotId(slotId);
+
+      allow create: if isValidSlotId(slotId) &&
+        isValidGuestSlot(incoming()) &&
+        incoming().active == true &&
+        incoming().createdAt == request.time &&
+        int(slotId) >= 1 &&
+        int(slotId) <= activeCupo() &&
+        isNextExpectedSlot(int(slotId)) &&
+        getAfter(/databases/$(database)/documents/eventMeta/egipcio-3-enero).data.count == int(slotId);
+    }
+
+    // --- Collection: /eventMeta/{eventId} ---
+    match /eventMeta/{eventId} {
+      allow get: if isValidId(eventId);
+      allow list: if false;
+      allow delete: if false;
+
+      allow create: if isValidId(eventId) &&
+        isValidEventMeta(incoming()) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            eventId == 'egipcio-3-enero' &&
+            incoming().isOpen == true &&
+            incoming().cupo == 100 &&
+            incoming().count == 1 &&
+            incoming().appsScriptUrl == '' &&
+            existsAfter(/databases/$(database)/documents/slots/1)
+          )
+        );
+
+      allow update: if isValidEventMeta(incoming()) &&
+        isValidId(eventId) &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isOpen', 'cupo', 'count', 'appsScriptUrl', 'updatedAt'])) ||
+          (eventId == 'egipcio-3-enero' &&
+            existing().isOpen == true &&
+            existing().get('count', 0) < existing().cupo &&
+            incoming().count == existing().get('count', 0) + 1 &&
+            incoming().isOpen == existing().isOpen &&
+            incoming().cupo == existing().cupo &&
+            incoming().appsScriptUrl == existing().get('appsScriptUrl', '') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/slots/$(string(incoming().count))))
+        );
+    }
+  }
+}

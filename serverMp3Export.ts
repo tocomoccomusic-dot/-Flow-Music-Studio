@@ -6,7 +6,7 @@ import { spawn } from "child_process";
 import { analyzeAudioFileOnServer, type ServerTrackAnalysis } from "./serverAudioAnalysis.ts";
 import { getFfmpegPath } from "./serverFfmpegBin.ts";
 
-export type TransitionCurveType = "bass-swap" | "smooth" | "filter-cut" | "drop";
+export type TransitionCurveType = "troxler" | "bass-swap" | "smooth" | "filter-cut" | "drop";
 
 export interface Mp3TrackInput {
   title: string;
@@ -16,7 +16,7 @@ export interface Mp3TrackInput {
   bpm?: number | null;
   mixInSec?: number;
   mixOutSec?: number;
-  transitionBeatsOut?: 8 | 16 | 32 | 64;
+  transitionBeatsOut?: 8 | 16 | 32 | 64 | 96;
   transitionCurveOut?: TransitionCurveType;
 }
 
@@ -251,33 +251,93 @@ function snapToNearestBeat(
   return Math.max(minSec, Math.min(maxSec, snapped));
 }
 
+function normalizeBpmToTarget(bpm: number, targetBpm: number): number {
+  let best = Math.max(40, bpm);
+  for (const cand of [best * 0.5, best, best * 2]) {
+    if (
+      cand >= 60 &&
+      cand <= 200 &&
+      Math.abs(Math.log2(targetBpm / cand)) < Math.abs(Math.log2(targetBpm / best))
+    ) {
+      best = cand;
+    }
+  }
+  return best;
+}
+
+function buildAtempoChain(ratio: number): string {
+  if (!Number.isFinite(ratio) || Math.abs(ratio - 1) <= 0.0005) return "";
+  const stages: string[] = [];
+  let rem = ratio;
+  while (rem > 2.0) {
+    stages.push("atempo=2.00000");
+    rem /= 2.0;
+  }
+  while (rem < 0.5) {
+    stages.push("atempo=0.50000");
+    rem /= 0.5;
+  }
+  if (Math.abs(rem - 1) > 0.0005) {
+    stages.push(`atempo=${rem.toFixed(5)}`);
+  }
+  return stages.length > 0 ? `,${stages.join(",")}` : "";
+}
+
 function buildProClubFilterGraph(
   tracks: Array<{
     title: string;
     artist: string;
     mixInSec?: number;
     mixOutSec?: number;
-    transitionBeatsOut?: 8 | 16 | 32 | 64;
+    transitionBeatsOut?: 8 | 16 | 32 | 64 | 96;
     transitionCurveOut?: TransitionCurveType;
   }>,
   analyses: ServerTrackAnalysis[],
-  defaultTransitionBeats: 16 | 32,
+  defaultTransitionBeats: 16 | 32 | 64 | 96,
   timeStretchBpm: boolean,
-  normalizeLufs: boolean
+  normalizeLufs: boolean,
+  defaultCurve: TransitionCurveType = "troxler",
+  minTransitionSec = 30,
+  targetBpmOverride?: number | null
 ): { filterComplex: string; estTotalSec: number; mixPlan: MixPlanEntry[] } {
   const n = analyses.length;
 
   const tempoRatios = new Array<number>(n).fill(1);
   const effBpms = analyses.map((a) => a.bpm);
-  if (timeStretchBpm) {
-    for (let i = 1; i < n; i++) {
-      const prevBpm = effBpms[i - 1];
-      const curBpm = analyses[i].bpm;
-      const ratio = prevBpm / Math.max(40, curBpm);
-      if (ratio >= 0.92 && ratio <= 1.08) {
-        tempoRatios[i] = ratio;
-        effBpms[i] = prevBpm;
-      }
+  if (timeStretchBpm && n > 1) {
+    let targetSetBpm: number;
+    if (
+      typeof targetBpmOverride === "number" &&
+      Number.isFinite(targetBpmOverride) &&
+      targetBpmOverride >= 85 &&
+      targetBpmOverride <= 165
+    ) {
+      targetSetBpm = Number(targetBpmOverride.toFixed(1));
+    } else {
+      // Compute median BPM normalized to club range so minimal time-stretching strictly locks the whole set
+      const normalizedForMedian = analyses
+        .map((a) => {
+          let b = Math.max(40, a.bpm || 126);
+          while (b < 90) b *= 2;
+          while (b > 155) b *= 0.5;
+          return b;
+        })
+        .sort((a, b) => a - b);
+      const mid = Math.floor(normalizedForMedian.length / 2);
+      const rawMedian =
+        normalizedForMedian.length % 2 === 1
+          ? normalizedForMedian[mid]
+          : (normalizedForMedian[mid - 1] + normalizedForMedian[mid]) / 2;
+      targetSetBpm = Number(rawMedian.toFixed(1));
+    }
+
+    for (let i = 0; i < n; i++) {
+      const normBpm = normalizeBpmToTarget(analyses[i].bpm || targetSetBpm, targetSetBpm);
+      const rawRatio = targetSetBpm / Math.max(40, normBpm);
+      // Strictly lock every track to targetSetBpm (clamping only extreme bad detections)
+      const clampedRatio = Math.max(0.65, Math.min(1.55, rawRatio));
+      tempoRatios[i] = clampedRatio;
+      effBpms[i] = Number((normBpm * clampedRatio).toFixed(2));
     }
   }
 
@@ -308,21 +368,26 @@ function buildProClubFilterGraph(
 
   for (let i = 0; i < n - 1; i++) {
     const avgBeat = 60 / effBpms[i];
-    const curveType: TransitionCurveType = tracks[i].transitionCurveOut ?? "bass-swap";
+    const curveType: TransitionCurveType = tracks[i].transitionCurveOut ?? defaultCurve;
     usedCurves.push(curveType);
 
     const requestedBeats =
       curveType === "drop" ? 1 : tracks[i].transitionBeatsOut ?? defaultTransitionBeats;
+    const minBeatsForSec =
+      minTransitionSec > 0 && curveType !== "drop"
+        ? Math.ceil(minTransitionSec / avgBeat / 4) * 4
+        : 0;
+    const targetBeats = Math.max(requestedBeats, minBeatsForSec);
     const maxSafe = Math.min(
-      (scaled[i].endTrim - scaled[i].startTrim) * 0.4,
-      (scaled[i + 1].endTrim - scaled[i + 1].startTrim) * 0.4
+      (scaled[i].endTrim - scaled[i].startTrim) * 0.45,
+      (scaled[i + 1].endTrim - scaled[i + 1].startTrim) * 0.45
     );
     if (curveType === "drop") {
       usedBeats.push(1);
       overlaps.push(Number(Math.max(0.18, Math.min(0.45, avgBeat * 0.5)).toFixed(4)));
     } else {
       const maxBeats = Math.max(4, Math.floor(maxSafe / (avgBeat * 4)) * 4);
-      const beatsUsed = Math.min(requestedBeats, maxBeats);
+      const beatsUsed = Math.min(targetBeats, maxBeats);
       usedBeats.push(beatsUsed);
       overlaps.push(Number(Math.max(1.5, beatsUsed * avgBeat).toFixed(4)));
     }
@@ -336,8 +401,7 @@ function buildProClubFilterGraph(
   for (let i = 0; i < n; i++) {
     const s = scaled[i];
     const r = tempoRatios[i];
-    const tempoFilter =
-      Math.abs(r - 1) > 0.002 ? `,atempo=${r.toFixed(5)}` : "";
+    const tempoFilter = buildAtempoChain(r);
     const inOv = i > 0 ? overlaps[i - 1] : 0;
     const outOv = i < n - 1 ? overlaps[i] : 0;
 
@@ -347,8 +411,9 @@ function buildProClubFilterGraph(
     const bodyStart = inOv;
     const bodyEnd = Math.max(bodyStart + 0.1, trackLen - outOv);
 
+    const perTrackNorm = normalizeLufs ? ",loudnorm=I=-14:TP=-1.5:LRA=11" : "";
     parts.push(
-      `[${i}:a]atrim=start=${rawStart}:end=${rawEnd},asetpts=PTS-STARTPTS${tempoFilter},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[tr${i}]`
+      `[${i}:a]atrim=start=${rawStart}:end=${rawEnd},asetpts=PTS-STARTPTS${tempoFilter},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo${perTrackNorm}[tr${i}]`
     );
 
     const splits: string[] = [];
@@ -408,7 +473,53 @@ function buildProClubFilterGraph(
       const dStr = d.toFixed(4);
       const midStr = mid.toFixed(4);
 
-      if (curveType === "smooth") {
+      if (curveType === "troxler") {
+        // Seth Troxler signature phase-coherent Linkwitz-Riley 4th-order 3-band rotary blend (≥30s)
+        const airInDur = (d * 0.48).toFixed(4);
+        const midInStart = (d * 0.14).toFixed(4);
+        const midInDur = (d * 0.56).toFixed(4);
+        const bassInStart = (d * 0.42).toFixed(4);
+        const bassInDur = (d * 0.30).toFixed(4);
+
+        const bassOutStart = (d * 0.36).toFixed(4);
+        const bassOutDur = (d * 0.32).toFixed(4);
+        const midOutStart = (d * 0.40).toFixed(4);
+        const midOutDur = (d * 0.50).toFixed(4);
+        const hiOutStart = (d * 0.62).toFixed(4);
+        const hiOutDur = (d * 0.38).toFixed(4);
+
+        // Outgoing A: warm sub holds into midpoint, mids step back smoothly, airy highs ghost out last
+        parts.push(
+          `[ovA${i}]acrossover=split=180 2200:order=4th[a_tr_lo_in${i}][a_tr_mid_in${i}][a_tr_hi_in${i}]`
+        );
+        parts.push(
+          `[a_tr_hi_in${i}]afade=t=out:st=${hiOutStart}:d=${hiOutDur}:curve=qsin[a_tr_hi${i}]`
+        );
+        parts.push(
+          `[a_tr_mid_in${i}]afade=t=out:st=${midOutStart}:d=${midOutDur}:curve=qsin[a_tr_mid${i}]`
+        );
+        parts.push(
+          `[a_tr_lo_in${i}]afade=t=out:st=${bassOutStart}:d=${bassOutDur}:curve=qsin[a_tr_lo${i}]`
+        );
+
+        // Incoming B: crisp hats/percussion glide in first, mids warm up behind, rounded bass blooms at 42%–72%
+        parts.push(
+          `[ovB${i}]acrossover=split=180 2200:order=4th[b_tr_lo_in${i}][b_tr_mid_in${i}][b_tr_hi_in${i}]`
+        );
+        parts.push(
+          `[b_tr_hi_in${i}]afade=t=in:st=0:d=${airInDur}:curve=qsin[b_tr_hi${i}]`
+        );
+        parts.push(
+          `[b_tr_mid_in${i}]afade=t=in:st=${midInStart}:d=${midInDur}:curve=qsin[b_tr_mid${i}]`
+        );
+        parts.push(
+          `[b_tr_lo_in${i}]afade=t=in:st=${bassInStart}:d=${bassInDur}:curve=qsin[b_tr_lo${i}]`
+        );
+
+        parts.push(
+          `[a_tr_hi${i}][a_tr_mid${i}][a_tr_lo${i}][b_tr_hi${i}][b_tr_mid${i}][b_tr_lo${i}]amix=inputs=6:duration=longest:normalize=0,alimiter=limit=0.95:attack=8:release=120[mix${i}]`
+        );
+      } else if (curveType === "smooth") {
         parts.push(`[ovA${i}]afade=t=out:st=0:d=${dStr}:curve=qsin[a_sm${i}]`);
         parts.push(`[ovB${i}]afade=t=in:st=0:d=${dStr}:curve=qsin[b_sm${i}]`);
         parts.push(`[a_sm${i}][b_sm${i}]amix=inputs=2:duration=longest:normalize=0[mix${i}]`);
@@ -441,7 +552,7 @@ function buildProClubFilterGraph(
   }
 
   const concatFilter = normalizeLufs
-    ? `${concatLabels.join("")}concat=n=${concatLabels.length}:v=0:a=1[raw_out];[raw_out]loudnorm=I=-14:TP=-1.0:LRA=11[outa]`
+    ? `${concatLabels.join("")}concat=n=${concatLabels.length}:v=0:a=1[raw_out];[raw_out]alimiter=limit=0.92:attack=8:release=120[outa]`
     : `${concatLabels.join("")}concat=n=${concatLabels.length}:v=0:a=1[outa]`;
   const filterComplex = `${parts.join(";")};${concatFilter}`;
   return { filterComplex, estTotalSec: Math.max(1, estTotalSec), mixPlan };
@@ -488,14 +599,23 @@ export function startMp3ExportJob(options: {
   artist?: string;
   tracks: Mp3TrackInput[];
   mixMode?: "pro" | "simple";
-  transitionBeats?: 16 | 32;
+  transitionBeats?: 16 | 32 | 64 | 96;
+  defaultCurve?: TransitionCurveType;
+  minTransitionSec?: number;
+  targetBpm?: number | null;
   timeStretchBpm?: boolean;
   crossfadeSec?: number;
   normalizeLufs?: boolean;
   coverImageUrl?: string;
 }): Mp3ExportJob {
-  const validCurves = new Set<TransitionCurveType>(["bass-swap", "smooth", "filter-cut", "drop"]);
-  const validBeats = new Set([8, 16, 32, 64]);
+  const validCurves = new Set<TransitionCurveType>([
+    "troxler",
+    "bass-swap",
+    "smooth",
+    "filter-cut",
+    "drop",
+  ]);
+  const validBeats = new Set([8, 16, 32, 64, 96]);
 
   const cleanTracks = options.tracks
     .map((t) => {
@@ -511,7 +631,7 @@ export function startMp3ExportJob(options: {
           : undefined;
       const transitionBeatsOut =
         typeof t.transitionBeatsOut === "number" && validBeats.has(t.transitionBeatsOut)
-          ? (t.transitionBeatsOut as 8 | 16 | 32 | 64)
+          ? (t.transitionBeatsOut as 8 | 16 | 32 | 64 | 96)
           : undefined;
       const transitionCurveOut =
         t.transitionCurveOut && validCurves.has(t.transitionCurveOut)
@@ -540,7 +660,7 @@ export function startMp3ExportJob(options: {
         bpm: number | null;
         mixInSec: number | undefined;
         mixOutSec: number | undefined;
-        transitionBeatsOut: (8 | 16 | 32 | 64) | undefined;
+        transitionBeatsOut: (8 | 16 | 32 | 64 | 96) | undefined;
         transitionCurveOut: TransitionCurveType | undefined;
       } => t !== null
     );
@@ -553,9 +673,28 @@ export function startMp3ExportJob(options: {
   }
 
   const mixMode = options.mixMode === "simple" ? "simple" : "pro";
-  const transitionBeats: 16 | 32 = options.transitionBeats === 32 ? 32 : 16;
+  const rawBeats = Number(options.transitionBeats);
+  const transitionBeats: 16 | 32 | 64 | 96 =
+    rawBeats === 96 ? 96 : rawBeats === 64 ? 64 : rawBeats === 32 ? 32 : rawBeats === 16 ? 16 : 64;
+  const defaultCurve: TransitionCurveType =
+    options.defaultCurve && validCurves.has(options.defaultCurve)
+      ? options.defaultCurve
+      : "troxler";
+  const rawMinSec = Number(options.minTransitionSec);
+  const minTransitionSec = Number.isFinite(rawMinSec)
+    ? Math.max(0, Math.min(90, rawMinSec))
+    : 30;
+  const rawTargetBpm = Number(options.targetBpm);
+  const targetBpm =
+    options.targetBpm !== null &&
+    options.targetBpm !== undefined &&
+    Number.isFinite(rawTargetBpm) &&
+    rawTargetBpm >= 85 &&
+    rawTargetBpm <= 165
+      ? Number(rawTargetBpm.toFixed(1))
+      : null;
   const timeStretchBpm = options.timeStretchBpm !== false;
-  const crossfade = Math.max(0, Math.min(12, Number(options.crossfadeSec ?? 0) || 0));
+  const crossfade = Math.max(0, Math.min(90, Number(options.crossfadeSec ?? 0) || 0));
   const normalizeLufs = Boolean(options.normalizeLufs);
   const validCoverUrl = validateCoverImageUrl(options.coverImageUrl);
   const id = crypto.randomUUID();
@@ -640,11 +779,15 @@ export function startMp3ExportJob(options: {
       persistJobMeta(job);
       const optsDesc = [
         useProClub
-          ? `Pro Club · ${transitionBeats} beats`
+          ? `${defaultCurve === "troxler" ? "Seth Troxler Rotary" : "Pro Club"} · ${transitionBeats}b${minTransitionSec > 0 ? ` (≥${minTransitionSec}s)` : ""}`
           : crossfade > 0
             ? `${crossfade}s crossfade`
             : "gapless",
-        useProClub && timeStretchBpm ? "BPM lock" : null,
+        useProClub && timeStretchBpm
+          ? targetBpm
+            ? `BPM lock ${targetBpm}`
+            : "BPM lock (median)"
+          : null,
         normalizeLufs ? "LUFS -14" : null,
         localCoverPath ? "cover art" : null,
       ]
@@ -697,7 +840,10 @@ export function startMp3ExportJob(options: {
           proAnalyses,
           transitionBeats,
           timeStretchBpm,
-          normalizeLufs
+          normalizeLufs,
+          defaultCurve,
+          minTransitionSec,
+          targetBpm
         );
         estTotalSec = proGraph.estTotalSec;
         job.mixPlan = proGraph.mixPlan;

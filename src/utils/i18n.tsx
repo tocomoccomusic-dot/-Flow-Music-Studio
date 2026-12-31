@@ -49,6 +49,9 @@ const DICT = {
     mixOutHandle: "Mix Out",
     mixInHandle: "Mix In",
     applyClose: "Done",
+    transitionTemplates: "Transition Templates",
+    applyToEntireSet: "Apply to Entire Set",
+    saveTemplate: "Save Template",
     // Drive
     driveTitle: "Google Drive",
     driveConnectTitle: "Connect Google Drive",
@@ -63,7 +66,7 @@ const DICT = {
     signOut: "Sign out",
     saveToDrive: "Save to Drive",
     downloadMp3: "Download MP3",
-    harmonicGuide: "Key Guide",
+    harmonicGuide: "Camelot Matrix",
   },
   es: {
     navPlaylists: "Playlists",
@@ -109,6 +112,9 @@ const DICT = {
     mixOutHandle: "Salida",
     mixInHandle: "Entrada",
     applyClose: "Listo",
+    transitionTemplates: "Plantillas de Transición",
+    applyToEntireSet: "Aplicar a todo el set",
+    saveTemplate: "Guardar plantilla",
     // Drive
     driveTitle: "Google Drive",
     driveConnectTitle: "Conectar Google Drive",
@@ -123,7 +129,7 @@ const DICT = {
     signOut: "Cerrar sesión",
     saveToDrive: "Guardar en Drive",
     downloadMp3: "Descargar MP3",
-    harmonicGuide: "Guía Armónica",
+    harmonicGuide: "Matriz Camelot",
   },
 } as const;
 

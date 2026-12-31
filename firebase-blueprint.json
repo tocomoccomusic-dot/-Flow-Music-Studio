@@ -1,0 +1,144 @@
+{
+  "entities": {
+    "GuestEntry": {
+      "title": "GuestEntry",
+      "description": "Free x2 guestlist registration for tocomocco at Egipcio Bar (Domingo 3 de Enero).",
+      "type": "object",
+      "properties": {
+        "nombre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "description": "First name of the primary attendee."
+        },
+        "apellido": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "description": "Last name of the primary attendee."
+        },
+        "dni": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 9,
+          "pattern": "^[0-9]{7,9}$",
+          "description": "Numeric Argentine DNI (without dots), used as unique document ID."
+        },
+        "acompanante": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Full name of the +1 guest."
+        },
+        "mayor18": {
+          "type": "boolean",
+          "description": "Confirmation that both attendees are 18+."
+        },
+        "entered": {
+          "type": "boolean",
+          "description": "Door check-in status toggled by event organizer."
+        },
+        "slot": {
+          "type": "integer",
+          "description": "Unique capacity slot number assigned atomically (1..cupo)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of registration."
+        },
+        "enteredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp recorded when the organizer checks the guest in at the door."
+        }
+      },
+      "required": [
+        "nombre",
+        "apellido",
+        "dni",
+        "acompanante",
+        "mayor18",
+        "entered",
+        "slot",
+        "createdAt"
+      ]
+    },
+    "EventMeta": {
+      "title": "EventMeta",
+      "description": "Public non-PII configuration and capacity counter for the guestlist.",
+      "type": "object",
+      "properties": {
+        "isOpen": {
+          "type": "boolean",
+          "description": "Whether the Free x2 guestlist is currently accepting submissions."
+        },
+        "cupo": {
+          "type": "integer",
+          "description": "Maximum number of Free x2 registrations (each counts for 2 people)."
+        },
+        "count": {
+          "type": "integer",
+          "description": "Current number of occupied Free x2 registrations."
+        },
+        "appsScriptUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional Google Apps Script /exec URL for mirroring rows into Google Sheets."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "isOpen",
+        "cupo",
+        "count",
+        "appsScriptUrl",
+        "updatedAt"
+      ]
+    },
+    "GuestSlot": {
+      "title": "GuestSlot",
+      "description": "Zero-PII reservation token document ensuring strict server-side cupo enforcement.",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean",
+          "description": "Marks this capacity slot as occupied."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the slot was claimed."
+        }
+      },
+      "required": [
+        "active",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/guestlist/{dni}": {
+      "schema": {
+        "$ref": "#/entities/GuestEntry"
+      },
+      "description": "Publicly creatable Free x2 guestlist entries keyed by numeric DNI; readable/updatable/deletable strictly by verified tocomoccomusic@gmail.com."
+    },
+    "/eventMeta/{eventId}": {
+      "schema": {
+        "$ref": "#/entities/EventMeta"
+      },
+      "description": "Non-PII event guestlist availability, cupo, and atomic counter."
+    },
+    "/slots/{slotId}": {
+      "schema": {
+        "$ref": "#/entities/GuestSlot"
+      },
+      "description": "Non-PII unique slot reservations (1..cupo) enforcing capacity limits atomically in Firestore rules."
+    }
+  }
+}

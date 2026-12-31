@@ -1,5 +1,6 @@
 import type { FlowTrack } from "../types";
 import { getHarmonicMatch, type HarmonicRelation } from "./camelot";
+import { normalizeClubBpm } from "./harmonicSort";
 
 export interface RecommendedTrack {
   track: FlowTrack;
@@ -11,12 +12,12 @@ export interface RecommendedTrack {
 }
 
 const HARMONIC_SCORES: Record<HarmonicRelation, number> = {
-  exact: 60,
-  relative: 52,
-  "adjacent-up": 48,
-  "adjacent-down": 45,
-  energy: 25,
-  clash: 5,
+  exact: 55,
+  relative: 48,
+  "adjacent-up": 45,
+  "adjacent-down": 42,
+  energy: 20,
+  clash: 4,
 };
 
 export function getNextTrackRecommendations(
@@ -26,7 +27,7 @@ export function getNextTrackRecommendations(
   limit = 6
 ): RecommendedTrack[] {
   if (!reference) return [];
-  const refBpm = reference.bpm;
+  const refBpm = normalizeClubBpm(reference.bpm);
 
   const scored: RecommendedTrack[] = [];
 
@@ -52,23 +53,27 @@ export function getNextTrackRecommendations(
         else if (match.relation === "energy") reasons.push(`Energy jump`);
       }
     } else if (track.musicalKey) {
-      score += 10;
+      score += 8;
     }
 
-    if (refBpm && track.bpm) {
-      bpmDiff = track.bpm - refBpm;
+    const candBpm = normalizeClubBpm(track.bpm, refBpm);
+    if (refBpm !== null && candBpm !== null) {
+      bpmDiff = Number((candBpm - refBpm).toFixed(1));
       const absDiff = Math.abs(bpmDiff);
       if (absDiff === 0) {
-        score += 35;
-        reasons.push("Exact BPM");
+        score += 50;
+        reasons.push("Exact BPM lock");
+      } else if (absDiff <= 1) {
+        score += 44;
+        reasons.push(`${bpmDiff > 0 ? "+" : ""}${bpmDiff} BPM`);
       } else if (absDiff <= 2) {
-        score += 30;
+        score += 36;
         reasons.push(`${bpmDiff > 0 ? "+" : ""}${bpmDiff} BPM`);
       } else if (absDiff <= 4) {
-        score += 20;
+        score += 14;
         reasons.push(`${bpmDiff > 0 ? "+" : ""}${bpmDiff} BPM`);
-      } else if (absDiff <= 7) {
-        score += 10;
+      } else if (absDiff > 6) {
+        score -= 12;
       }
     }
 

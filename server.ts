@@ -237,9 +237,14 @@ async function fetchFlowPlaylist(playlistId: string, forceRefresh = false): Prom
     ? pl.preview_clip_image_urls.filter((u: unknown): u is string => typeof u === "string")
     : tracks.slice(0, 4).map((t) => t.imageUrl).filter((u): u is string => Boolean(u));
 
+  const rawPlaylistName = String(pl.name || "Untitled Playlist").trim();
+  const cleanPlaylistName = rawPlaylistName.startsWith("1:03:08.219 Backend Error")
+    ? "Flow Underground Master"
+    : rawPlaylistName;
+
   const normalized: NormalizedPlaylist = {
     id: playlistId,
-    name: String(pl.name || "Untitled Playlist"),
+    name: cleanPlaylistName,
     description: String(pl.description || ""),
     creator,
     privacy: String(pl.privacy || "public"),
@@ -398,12 +403,16 @@ async function startServer() {
         return res.status(400).json({ error: "Provide at least one track to sequence." });
       }
       const trackListText = tracks
-        .map((t: any, i: number) => `${i + 1}. id="${t.id}" | "${t.title}" | ${t.duration} | ${t.bpm ?? "?"} BPM | ${t.genre} | ${t.description}`)
+        .map(
+          (t: any, i: number) =>
+            `${i + 1}. id="${t.id}" | "${t.title}" | ${t.duration} | ${t.bpm ?? "?"} BPM | Key: ${t.musicalKey ?? "?"} | ${t.genre} | ${t.description}`
+        )
         .join("\n");
 
       const interaction = await runInteractionWithFallback({
-        input: `Goal / energy curve: "${prompt || "Smooth club progression: minimal opening, hypnotic groove build, peak drive, and dub afterhours close."}"\n\nAvailable cuts:\n${trackListText}\n\nReturn JSON with the recommended running order using exact track IDs from the list, plus a short arc note explaining the energy flow.`,
-        system_instruction: "You are a resident club DJ sequencing a vinyl and digital minimal/tech house set. Only use IDs present in the provided track list.",
+        input: `Goal / energy curve: "${prompt || "Seth Troxler minimal house & Detroit techno set: strictly matched BPM progression (minimal ΔBPM, half/double-time aware), smooth Camelot wheel moves, and patient 30+ second rotary EQ transitions."}"\n\nAvailable cuts:\n${trackListText}\n\nRules:\n1. Strictly minimize BPM jumps between consecutive tracks (prefer 0–2 BPM deltas).\n2. Within tightly matched BPM groups, favor harmonic Camelot continuity (same key, relative A↔B, or ±1).\n3. Write concise transitionNotes for patient 30s+ smooth 3-band EQ blends (airy percussion intro, rounded low-end exchange, long hypnotic tail-out).\n\nReturn JSON with the recommended running order using exact track IDs from the list, plus a short arc note explaining the BPM lock and energy flow.`,
+        system_instruction:
+          "You are a veteran minimal house and techno selector sequencing a deep, hypnotic set inspired by Seth Troxler's rotary-mixer vinyl marathons. Strictly match BPMs across adjacent tracks and only use IDs present in the provided track list.",
         store: false,
         response_format: {
           type: "text",
@@ -453,6 +462,9 @@ async function startServer() {
         tracks,
         mixMode,
         transitionBeats,
+        defaultCurve,
+        minTransitionSec,
+        targetBpm,
         timeStretchBpm,
         crossfadeSec,
         normalizeLufs,
@@ -461,12 +473,43 @@ async function startServer() {
       if (!Array.isArray(tracks) || tracks.length === 0) {
         return res.status(400).json({ error: "Provide at least one track with an audio URL." });
       }
+      const parsedBeats = Number(transitionBeats);
+      const validTransitionBeats: 16 | 32 | 64 | 96 =
+        parsedBeats === 96
+          ? 96
+          : parsedBeats === 64
+            ? 64
+            : parsedBeats === 32
+              ? 32
+              : parsedBeats === 16
+                ? 16
+                : 64;
+      const validDefaultCurve =
+        defaultCurve === "bass-swap" ||
+        defaultCurve === "smooth" ||
+        defaultCurve === "filter-cut" ||
+        defaultCurve === "drop" ||
+        defaultCurve === "troxler"
+          ? defaultCurve
+          : "troxler";
+      const parsedMinSec =
+        minTransitionSec !== undefined ? Number(minTransitionSec) : 30;
+      const parsedTargetBpm =
+        targetBpm !== undefined && targetBpm !== null && targetBpm !== ""
+          ? Number(targetBpm)
+          : NaN;
       const job = startMp3ExportJob({
         name: String(name || "DJ Set Final"),
         artist: artist ? String(artist) : undefined,
         tracks,
         mixMode: mixMode === "simple" ? "simple" : "pro",
-        transitionBeats: Number(transitionBeats) === 32 ? 32 : 16,
+        transitionBeats: validTransitionBeats,
+        defaultCurve: validDefaultCurve,
+        minTransitionSec: Number.isFinite(parsedMinSec) ? parsedMinSec : 30,
+        targetBpm:
+          Number.isFinite(parsedTargetBpm) && parsedTargetBpm >= 85 && parsedTargetBpm <= 165
+            ? parsedTargetBpm
+            : null,
         timeStretchBpm: timeStretchBpm !== false,
         crossfadeSec: Number(crossfadeSec ?? 0) || 0,
         normalizeLufs: Boolean(normalizeLufs),

@@ -14,12 +14,96 @@ export interface TrackMixPoints {
   mixOutSec?: number;
 }
 
-export type TransitionCurveType = "bass-swap" | "smooth" | "filter-cut" | "drop";
+export type TransitionCurveType = "troxler" | "bass-swap" | "smooth" | "filter-cut" | "drop";
 
 export interface TransitionOverride {
-  beats: 8 | 16 | 32 | 64;
+  beats: 8 | 16 | 32 | 64 | 96;
   curve: TransitionCurveType;
 }
+
+export interface TransitionTemplate {
+  id: string;
+  name: string;
+  nameEs?: string;
+  description: string;
+  descriptionEs?: string;
+  beats: 8 | 16 | 32 | 64 | 96;
+  curve: TransitionCurveType;
+  builtIn?: boolean;
+}
+
+export const BUILT_IN_TRANSITION_TEMPLATES: TransitionTemplate[] = [
+  {
+    id: "tpl-seth-troxler-rotary",
+    name: "Seth Troxler Rotary (≥30s)",
+    nameEs: "Seth Troxler Rotativo (≥30s)",
+    description: "64-beat warm 3-band rotary blend with airy percussion intro and ghostly tail",
+    descriptionEs: "Mezcla rotativa de 64 beats (≥30s) con entrada aérea, swap de bajos cálido y cola larga",
+    beats: 64,
+    curve: "troxler",
+    builtIn: true,
+  },
+  {
+    id: "tpl-club-bass-swap",
+    name: "Club Bass Swap",
+    nameEs: "Swap de Bajos Club",
+    description: "16-beat blend with 220 Hz low-end switch at midpoint",
+    descriptionEs: "Mezcla de 16 beats con corte limpio de graves al medio",
+    beats: 16,
+    curve: "bass-swap",
+    builtIn: true,
+  },
+  {
+    id: "tpl-hypnotic-long",
+    name: "Hypnotic Long Blend",
+    nameEs: "Blend Largo Hipnótico",
+    description: "32-beat equal-power progressive groove layer",
+    descriptionEs: "Solape progresivo de 32 beats suave de rango completo",
+    beats: 32,
+    curve: "smooth",
+    builtIn: true,
+  },
+  {
+    id: "tpl-dub-marathon",
+    name: "Dub Marathon 64b",
+    nameEs: "Maratón Dub 64b",
+    description: "64-beat deep minimal/microhouse seamless overlay",
+    descriptionEs: "Capa extensa de 64 beats ideal para minimal y dub",
+    beats: 64,
+    curve: "smooth",
+    builtIn: true,
+  },
+  {
+    id: "tpl-hpf-tension",
+    name: "HPF Tension Sweep",
+    nameEs: "Barrido HPF Tensión",
+    description: "16-beat high-pass filter wash into incoming groove",
+    descriptionEs: "Filtro pasa-altos saliente de 16 beats hacia el drop",
+    beats: 16,
+    curve: "filter-cut",
+    builtIn: true,
+  },
+  {
+    id: "tpl-tight-phrase",
+    name: "Tight Phrase Swap",
+    nameEs: "Cambio Rápido 8b",
+    description: "8-beat high-energy bass swap for peak hour sets",
+    descriptionEs: "Swap enérgico de 8 beats para hora punta",
+    beats: 8,
+    curve: "bass-swap",
+    builtIn: true,
+  },
+  {
+    id: "tpl-hard-drop",
+    name: "Hard Slam Drop",
+    nameEs: "Corte Directo Drop",
+    description: "Instant beat-locked cut on the one",
+    descriptionEs: "Corte directo en el tiempo fuerte sin solape largo",
+    beats: 8,
+    curve: "drop",
+    builtIn: true,
+  },
+];
 
 export interface DriveCrateTrackRef {
   driveFileId: string;
@@ -93,6 +177,7 @@ const MIX_POINTS_KEY = "flow_studio_mix_points_v1";
 const TRANSITION_OVERRIDES_KEY = "flow_studio_transition_overrides_v1";
 const DRIVE_CRATE_TRACKS_KEY = "flow_studio_drive_crate_tracks_v1";
 const ANALYZED_META_KEY = "flow_studio_analyzed_meta_v1";
+const CUSTOM_TRANSITION_TEMPLATES_KEY = "flow_studio_transition_templates_v1";
 
 function safeRead<T>(key: string, fallback: T): T {
   try {
@@ -174,6 +259,14 @@ export function loadAllAnalyzedMeta(): Record<string, AnalyzedTrackMeta> {
 
 export function saveAllAnalyzedMeta(map: Record<string, AnalyzedTrackMeta>): void {
   safeWrite(ANALYZED_META_KEY, map);
+}
+
+export function loadCustomTransitionTemplates(): TransitionTemplate[] {
+  return safeRead<TransitionTemplate[]>(CUSTOM_TRANSITION_TEMPLATES_KEY, []);
+}
+
+export function saveCustomTransitionTemplates(templates: TransitionTemplate[]): void {
+  safeWrite(CUSTOM_TRANSITION_TEMPLATES_KEY, templates);
 }
 
 export function transitionPairKey(fromTrackId: string, toTrackId: string): string {

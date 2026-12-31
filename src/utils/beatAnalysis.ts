@@ -270,3 +270,18 @@ export function computePhaseAlignedTime(
   if (targetDuration > 0 && aligned >= targetDuration) return Math.max(0, aligned - targetBeatSec);
   return aligned;
 }
+
+// Snap any timestamp to the nearest beat on the track's detected beatgrid
+export function snapTimeToBeatGrid(
+  timeSec: number,
+  firstBeatSec: number,
+  bpm: number,
+  durationSec: number
+): number {
+  const safeBpm = Math.max(40, bpm || 126);
+  const beatSec = 60 / safeBpm;
+  const n = Math.round((timeSec - firstBeatSec) / beatSec);
+  const snapped = firstBeatSec + n * beatSec;
+  const maxDur = durationSec > 0 ? durationSec : Math.max(timeSec, snapped);
+  return Math.max(0, Math.min(maxDur, snapped));
+}

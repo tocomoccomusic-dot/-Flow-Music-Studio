@@ -42,7 +42,7 @@ import {
 } from "../utils/exportSetOrder";
 import { Artwork } from "./Artwork";
 import { HarmonicBadge } from "./HarmonicBadge";
-import { EnergyArcChart } from "./EnergyArcChart";
+import { CamelotEnergyFlowDiagram } from "./CamelotEnergyFlowDiagram";
 import { SetTimelineChart } from "./SetTimelineChart";
 
 interface SetOrderViewProps {
@@ -79,6 +79,16 @@ interface SetTemplate {
 }
 
 const SET_TEMPLATES: SetTemplate[] = [
+  {
+    id: "seth-troxler-minimal",
+    label: { en: "Seth Troxler Minimal", es: "Seth Troxler Minimal" },
+    meta: { en: "Strict BPM · ≥30s EQ blend", es: "BPM estricto · Blend ≥30s" },
+    prompt: {
+      en: "Sequence a hypnotic minimal house and Detroit techno set inspired by Seth Troxler: strictly match BPMs across adjacent tracks (0–2 BPM deltas), preserve smooth Camelot continuity, and plan patient 30+ second rotary EQ transitions from deep opener to rolling peak and dub afterhours close.",
+      es: "Secuencia un set hipnótico de minimal house y techno Detroit al estilo Seth Troxler: iguala estrictamente los BPM entre tracks consecutivos (Δ0–2 BPM), cuida la continuidad Camelot y diseña transiciones pacientes de ≥30 segundos con mezcla suave de EQ rotativo.",
+    },
+    curve: "0,12 10,11 20,8 32,4 42,6 48,10",
+  },
   {
     id: "club-arc",
     label: { en: "Club Progression", es: "Progresión Club" },
@@ -283,6 +293,7 @@ export function SetOrderView({
             title: t.title,
             duration: t.duration,
             bpm: t.bpm,
+            musicalKey: t.musicalKey,
             genre: t.genre,
             description: t.description,
           })),
@@ -660,10 +671,29 @@ export function SetOrderView({
         </div>
       </form>
 
-      {/* Active Working Set: Energy Chart + Reorderable List */}
+      {/* Playlist Preview Flow Diagram before loading or sequencing a custom set */}
+      {workingEntries.length === 0 && playlist && playlist.tracks.length > 0 && (
+        <section className="space-y-4">
+          <CamelotEnergyFlowDiagram
+            items={playlist.tracks.map((track) => ({ track }))}
+            activeTrackId={currentTrack?.id}
+            isPreview
+            onLoadPreviewIntoSet={handleLoadPlaylistOrder}
+            onSelectTrack={(t) => {
+              setAnchorTrackId(t.id);
+              onPlayTrack(t, playlist.tracks);
+            }}
+            onEditTransition={(idx) =>
+              onOpenTransitionEditor(playlist.name, playlist.tracks, idx)
+            }
+          />
+        </section>
+      )}
+
+      {/* Active Working Set: Flow Diagram, Timeline & Reorderable List */}
       {workingEntries.length > 0 && playlist && (
         <section className="space-y-5">
-          <EnergyArcChart
+          <CamelotEnergyFlowDiagram
             items={workingEntries.map((e) => ({ track: e.track, phase: e.meta?.phase }))}
             activeTrackId={currentTrack?.id}
             onSelectTrack={(t) => {
@@ -745,18 +775,20 @@ export function SetOrderView({
                   const anchor = currentTrack ?? workingEntries[0]?.track ?? null;
                   const result = sortTracksHarmonically(
                     workingEntries.map((x) => x.track),
-                    anchor
+                    anchor,
+                    { strictBpm: true, maxBpmStep: 2 }
                   );
                   setOrderedIds(result.ordered.map((t) => t.id));
+                  const bpmLabel = result.targetBpm ? `${result.targetBpm} BPM` : "BPM";
                   setArcSummary(
                     lang === "es"
-                      ? `Auto-ordenado por clave Camelot y proximidad BPM (${result.smoothTransitions}/${result.totalTransitions} transiciones fluidas · ${result.smoothPct}%).`
-                      : `Auto-sorted by Camelot key progression & BPM proximity (${result.smoothTransitions}/${result.totalTransitions} smooth transitions · ${result.smoothPct}%).`
+                      ? `Auto-ordenado estilo Seth Troxler (${bpmLabel} · ΔBPM máx ${result.maxBpmJump} · ${result.strictBpmPct}% estricto · ${result.smoothTransitions}/${result.totalTransitions} armónico ${result.smoothPct}%).`
+                      : `Auto-sorted Seth Troxler flow (${bpmLabel} · max Δ${result.maxBpmJump} BPM · ${result.strictBpmPct}% locked · ${result.smoothTransitions}/${result.totalTransitions} harmonic ${result.smoothPct}%).`
                   );
                   onNotice(
                     lang === "es"
-                      ? `Set ordenado armónicamente (${result.smoothPct}% fluido).`
-                      : `Set auto-sorted harmonically (${result.smoothPct}% smooth).`
+                      ? `Set ordenado: ${result.strictBpmPct}% BPM estricto (máx Δ${result.maxBpmJump}) · ${result.smoothPct}% armónico.`
+                      : `Set sorted: ${result.strictBpmPct}% strict BPM (max Δ${result.maxBpmJump}) · ${result.smoothPct}% harmonic.`
                   );
                 }}
                 className="px-3.5 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-40"

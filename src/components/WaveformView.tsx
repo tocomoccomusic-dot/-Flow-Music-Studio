@@ -13,6 +13,7 @@ interface WaveformViewProps {
   loopEnd: number | null;
   loopActive: boolean;
   accent?: "zinc" | "amber";
+  compact?: boolean;
   onSeek: (timeSec: number) => void;
 }
 
@@ -29,6 +30,7 @@ export function WaveformView({
   loopEnd,
   loopActive,
   accent = "zinc",
+  compact = false,
   onSeek,
 }: WaveformViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -68,7 +70,7 @@ export function WaveformView({
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(120, container.clientWidth);
-    const height = 64;
+    const height = compact ? 44 : 64;
     if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
@@ -157,7 +159,7 @@ export function WaveformView({
     // Playhead cursor
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(Math.round(playheadX) - 0.5, 0, 1.5, height);
-  }, [peaks, currentTime, duration, hotCues, loopStart, loopEnd, loopActive, accent, loading, bpm]);
+  }, [peaks, currentTime, duration, hotCues, loopStart, loopEnd, loopActive, accent, loading, bpm, compact]);
 
   const seekFromClientX = (clientX: number) => {
     const container = containerRef.current;
@@ -198,9 +200,9 @@ export function WaveformView({
           onSeek(Math.max(0, currentTime - 5));
         }
       }}
-      className="relative h-16 w-full rounded-lg border border-white/[0.08] bg-[#0b0b0d] overflow-hidden cursor-ew-resize select-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400"
+      className={`relative ${compact ? "h-11" : "h-16"} w-full rounded-lg border border-white/[0.08] bg-[#0b0b0d] overflow-hidden cursor-ew-resize select-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400`}
     >
-      <canvas ref={canvasRef} className="block w-full h-16" />
+      <canvas ref={canvasRef} className={`block w-full ${compact ? "h-11" : "h-16"}`} />
     </div>
   );
 }

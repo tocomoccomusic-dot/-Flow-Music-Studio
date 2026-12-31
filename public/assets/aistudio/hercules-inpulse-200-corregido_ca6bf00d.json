@@ -1,0 +1,114 @@
+{
+  "schema": "flow-studio-midi-preset/v1",
+  "name": "Hercules Inpulse 200 MK3 (corregido)",
+  "controllerName": "DJControl Inpulse 200",
+  "mappings": {
+    "crossfader": {
+      "kind": "cc",
+      "channel": 1,
+      "number": 0
+    },
+    "deckA.volume": {
+      "kind": "cc",
+      "channel": 2,
+      "number": 0
+    },
+    "deckA.filter": {
+      "kind": "cc",
+      "channel": 2,
+      "number": 1
+    },
+    "deckA.eqLow": {
+      "kind": "cc",
+      "channel": 2,
+      "number": 2
+    },
+    "deckA.eqMid": {
+      "kind": "cc",
+      "channel": 2,
+      "number": 4
+    },
+    "deckA.eqHigh": {
+      "kind": "cc",
+      "channel": 2,
+      "number": 5
+    },
+    "deckA.pitch": {
+      "kind": "cc",
+      "channel": 2,
+      "number": 8,
+      "invert": true
+    },
+    "deckA.trim": {
+      "kind": "cc",
+      "channel": 5,
+      "number": 5
+    },
+    "deckA.play": {
+      "kind": "note",
+      "channel": 2,
+      "number": 7
+    },
+    "deckA.cue": {
+      "kind": "note",
+      "channel": 2,
+      "number": 6
+    },
+    "deckA.sync": {
+      "kind": "note",
+      "channel": 2,
+      "number": 5
+    },
+    "deckB.volume": {
+      "kind": "cc",
+      "channel": 3,
+      "number": 0
+    },
+    "deckB.filter": {
+      "kind": "cc",
+      "channel": 3,
+      "number": 1
+    },
+    "deckB.eqLow": {
+      "kind": "cc",
+      "channel": 3,
+      "number": 2
+    },
+    "deckB.eqMid": {
+      "kind": "cc",
+      "channel": 3,
+      "number": 4
+    },
+    "deckB.eqHigh": {
+      "kind": "cc",
+      "channel": 3,
+      "number": 5
+    },
+    "deckB.pitch": {
+      "kind": "cc",
+      "channel": 3,
+      "number": 8,
+      "invert": true
+    },
+    "deckB.trim": {
+      "kind": "cc",
+      "channel": 6,
+      "number": 5
+    },
+    "deckB.play": {
+      "kind": "note",
+      "channel": 3,
+      "number": 7
+    },
+    "deckB.cue": {
+      "kind": "note",
+      "channel": 3,
+      "number": 6
+    },
+    "deckB.sync": {
+      "kind": "note",
+      "channel": 3,
+      "number": 5
+    }
+  }
+}

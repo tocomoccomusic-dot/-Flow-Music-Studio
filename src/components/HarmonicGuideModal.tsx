@@ -4,12 +4,20 @@ import type { FlowTrack } from "../types";
 import { getHarmonicMatch, parseCamelotKey, type HarmonicRelation } from "../utils/camelot";
 import { useI18n } from "../utils/i18n";
 
+export type HarmonicFilterScope = "exact" | "compatible" | "energy";
+
 interface HarmonicGuideModalProps {
   initialKey?: string | null;
+  initialScope?: HarmonicFilterScope;
   secondaryKey?: string | null;
   tracks?: FlowTrack[];
+  allLibraryTracks?: FlowTrack[];
   onPlayTrack?: (track: FlowTrack, queue: FlowTrack[]) => void;
-  onFilterPlaylistByKey?: (camelotCode: string) => void;
+  onSendToDeckA?: (track: FlowTrack) => void;
+  onSendToDeckB?: (track: FlowTrack) => void;
+  onFilterPlaylistByKey?: (camelotCode: string, scope: HarmonicFilterScope) => void;
+  onLiveFilterPlaylistByKey?: (camelotCode: string, scope: HarmonicFilterScope) => void;
+  onClearPlaylistFilter?: () => void;
   onClose: () => void;
 }
 
@@ -32,7 +40,7 @@ const WHEEL_KEY_LABELS: Record<string, string> = {
 };
 
 type ViewMode = "matrix" | "wheel";
-type MatchScope = "exact" | "compatible" | "energy";
+type MatchScope = HarmonicFilterScope;
 
 function wedgePath(
   cx: number,
@@ -122,10 +130,16 @@ function relationBadgeClass(relation: HarmonicRelation): string {
 
 export function HarmonicGuideModal({
   initialKey,
+  initialScope = "compatible",
   secondaryKey,
   tracks = [],
+  allLibraryTracks,
   onPlayTrack,
+  onSendToDeckA,
+  onSendToDeckB,
   onFilterPlaylistByKey,
+  onLiveFilterPlaylistByKey,
+  onClearPlaylistFilter,
   onClose,
 }: HarmonicGuideModalProps) {
   const { lang } = useI18n();
@@ -134,7 +148,30 @@ export function HarmonicGuideModal({
   const parsedInitial = parseCamelotKey(initialKey);
   const [selectedCode, setSelectedCode] = useState<string>(parsedInitial?.code ?? "8A");
   const [viewMode, setViewMode] = useState<ViewMode>(tracks.length > 0 ? "matrix" : "wheel");
-  const [matchScope, setMatchScope] = useState<MatchScope>("compatible");
+  const [matchScope, setMatchScope] = useState<MatchScope>(initialScope);
+  const [sourceScope, setSourceScope] = useState<"playlist" | "library">("playlist");
+  const [liveFilterOnClick, setLiveFilterOnClick] = useState<boolean>(Boolean(onLiveFilterPlaylistByKey));
+
+  const activeTracksPool = useMemo(() => {
+    if (sourceScope === "library" && allLibraryTracks && allLibraryTracks.length > 0) {
+      return allLibraryTracks;
+    }
+    return tracks;
+  }, [allLibraryTracks, sourceScope, tracks]);
+
+  const handleSelectKey = (code: string) => {
+    setSelectedCode(code);
+    if (liveFilterOnClick && onLiveFilterPlaylistByKey) {
+      onLiveFilterPlaylistByKey(code, matchScope);
+    }
+  };
+
+  const handleSelectScope = (nextScope: MatchScope) => {
+    setMatchScope(nextScope);
+    if (liveFilterOnClick && onLiveFilterPlaylistByKey) {
+      onLiveFilterPlaylistByKey(selectedCode, nextScope);
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -150,16 +187,16 @@ export function HarmonicGuideModal({
     [secondaryKey, selectedCode]
   );
 
-  // Count tracks per Camelot code across the provided playlist/library
+  // Count tracks per Camelot code across the active track pool
   const countsByCode = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const tr of tracks) {
+    for (const tr of activeTracksPool) {
       const c = parseCamelotKey(tr.musicalKey);
       if (!c) continue;
       map[c.code] = (map[c.code] ?? 0) + 1;
     }
     return map;
-  }, [tracks]);
+  }, [activeTracksPool]);
 
   // Instant filtered tracks for the selected Camelot key
   const matchedTracks = useMemo(() => {
@@ -173,7 +210,7 @@ export function HarmonicGuideModal({
     };
 
     const items: Array<{ track: FlowTrack; relation: HarmonicRelation; code: string; shortLabel: string }> = [];
-    for (const tr of tracks) {
+    for (const tr of activeTracksPool) {
       const match = getHarmonicMatch(selectedCode, tr.musicalKey);
       if (!match) continue;
       const include =
@@ -199,7 +236,7 @@ export function HarmonicGuideModal({
       return (a.track.bpm ?? 999) - (b.track.bpm ?? 999);
     });
     return items;
-  }, [tracks, selectedCode, matchScope]);
+  }, [activeTracksPool, selectedCode, matchScope]);
 
   const neighbors = useMemo(() => {
     const num = activeKey.number;
@@ -443,7 +480,18 @@ export function HarmonicGuideModal({
                           <button
                             key={code}
                             type="button"
-                            onClick={() => setSelectedCode(code)}
+                            onClick={() => handleSelectKey(code)}
+                            onDoubleClick={() => {
+                              onFilterPlaylistByKey?.(code, matchScope);
+                              onClose();
+                            }}
+                            title={
+                              onFilterPlaylistByKey
+                                ? isEs
+                                  ? `${code} (${WHEEL_KEY_LABELS[code]}) · Clic para filtrar, doble clic para cerrar y aplicar`
+                                  : `${code} (${WHEEL_KEY_LABELS[code]}) · Click to filter, double-click to apply & close`
+                                : `${code} (${WHEEL_KEY_LABELS[code]})`
+                            }
                             aria-pressed={isSelected}
                             className={`rounded-lg border px-1.5 py-2.5 flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${matrixCellClasses(rel, isSelected)}`}
                           >
@@ -451,7 +499,7 @@ export function HarmonicGuideModal({
                             <span className="text-[9px] opacity-80 leading-none">
                               {WHEEL_KEY_LABELS[code]}
                             </span>
-                            {tracks.length > 0 && (
+                            {activeTracksPool.length > 0 && (
                               <span
                                 className={`mt-1 text-[9px] font-mono leading-none px-1 py-0.5 rounded ${
                                   isSelected
@@ -509,7 +557,7 @@ export function HarmonicGuideModal({
                           stroke={mColors.stroke}
                           strokeWidth={majorSel ? 2 : 1}
                           className="cursor-pointer transition-opacity hover:opacity-85"
-                          onClick={() => setSelectedCode(majorCode)}
+                          onClick={() => handleSelectKey(majorCode)}
                         />
                         <text
                           x={mx}
@@ -542,7 +590,7 @@ export function HarmonicGuideModal({
                           stroke={aColors.stroke}
                           strokeWidth={minorSel ? 2 : 1}
                           className="cursor-pointer transition-opacity hover:opacity-85"
-                          onClick={() => setSelectedCode(minorCode)}
+                          onClick={() => handleSelectKey(minorCode)}
                         />
                         <text
                           x={ax}
@@ -635,18 +683,45 @@ export function HarmonicGuideModal({
           )}
 
           {/* Instant Filtered Compatible Tracks Panel */}
-          {tracks.length > 0 && (
+          {activeTracksPool.length > 0 && (
             <section className="rounded-xl border border-white/[0.08] bg-[#0e0e12] overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-white/[0.06]">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <span className="text-xs font-semibold text-zinc-100">
                     {isEs
                       ? `Tracks compatibles con ${activeKey.code}`
                       : `Compatible tracks for ${activeKey.code}`}
                   </span>
-                  <span className="text-[11px] font-mono text-zinc-500">
+                  <span className="text-[11px] font-mono text-emerald-300">
                     ({matchedTracks.length})
                   </span>
+
+                  {allLibraryTracks && allLibraryTracks.length > tracks.length && (
+                    <div className="inline-flex items-center p-0.5 rounded-md bg-[#131317] border border-white/10 ml-1">
+                      <button
+                        type="button"
+                        onClick={() => setSourceScope("playlist")}
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors ${
+                          sourceScope === "playlist"
+                            ? "bg-zinc-200 text-zinc-950"
+                            : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {isEs ? "Lista" : "Playlist"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSourceScope("library")}
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors ${
+                          sourceScope === "library"
+                            ? "bg-zinc-200 text-zinc-950"
+                            : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {isEs ? "Biblioteca" : "All Library"}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -660,7 +735,7 @@ export function HarmonicGuideModal({
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => setMatchScope(opt.id)}
+                      onClick={() => handleSelectScope(opt.id)}
                       className={`px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
                         matchScope === opt.id
                           ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
@@ -671,17 +746,45 @@ export function HarmonicGuideModal({
                     </button>
                   ))}
 
+                  {onLiveFilterPlaylistByKey && (
+                    <button
+                      type="button"
+                      aria-pressed={liveFilterOnClick}
+                      onClick={() => {
+                        const next = !liveFilterOnClick;
+                        setLiveFilterOnClick(next);
+                        if (next) {
+                          onLiveFilterPlaylistByKey(activeKey.code, matchScope);
+                        } else {
+                          onClearPlaylistFilter?.();
+                        }
+                      }}
+                      title={
+                        isEs
+                          ? "Filtrar la playlist automáticamente al hacer clic en cualquier clave"
+                          : "Automatically filter the playlist live whenever you click a key"
+                      }
+                      className={`px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        liveFilterOnClick
+                          ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300"
+                          : "border-white/10 bg-[#131317] text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      {isEs ? "Filtro en vivo" : "Live Sync"}
+                    </button>
+                  )}
+
                   {onFilterPlaylistByKey && (
                     <button
                       type="button"
                       onClick={() => {
-                        onFilterPlaylistByKey(activeKey.code);
+                        onFilterPlaylistByKey(activeKey.code, matchScope);
                         onClose();
                       }}
-                      className="ml-1 px-2.5 py-1 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30 text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap"
+                      className="ml-1 px-2.5 py-1 rounded-md bg-emerald-500 text-emerald-950 hover:bg-emerald-400 text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap"
                     >
                       <Filter className="w-3 h-3" />
-                      {isEs ? `Filtrar lista (${activeKey.code})` : `Apply to playlist (${activeKey.code})`}
+                      {isEs ? `Filtrar lista (${activeKey.code})` : `Filter Playlist (${activeKey.code})`}
                     </button>
                   )}
                 </div>
@@ -725,6 +828,30 @@ export function HarmonicGuideModal({
                         <span className={`px-1.5 py-0.5 rounded border text-[10px] ${relationBadgeClass(relation)}`}>
                           {shortLabel}
                         </span>
+                        {(onSendToDeckA || onSendToDeckB) && (
+                          <div className="flex items-center gap-1 ml-1" onClick={(e) => e.stopPropagation()}>
+                            {onSendToDeckA && (
+                              <button
+                                type="button"
+                                onClick={() => onSendToDeckA(track)}
+                                title="Load to Deck A"
+                                className="px-1.5 py-0.5 rounded border border-white/15 bg-[#131317] text-[10px] text-zinc-200 hover:bg-white/10"
+                              >
+                                A
+                              </button>
+                            )}
+                            {onSendToDeckB && (
+                              <button
+                                type="button"
+                                onClick={() => onSendToDeckB(track)}
+                                title="Load to Deck B"
+                                className="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-300 hover:bg-amber-500/20"
+                              >
+                                B
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}
