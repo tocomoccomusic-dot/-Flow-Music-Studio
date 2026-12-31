@@ -308,6 +308,25 @@ export function ExportStudioModal({
                       <span className="font-mono text-zinc-500">BPM</span>
                     </div>
                   )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[122, 124, 125, 126, 128, 130].map((bpm) => (
+                      <button
+                        key={bpm}
+                        type="button"
+                        onClick={() => {
+                          setTargetBpmMode("fixed");
+                          setFixedTargetBpm(bpm);
+                        }}
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-mono transition-colors ${
+                          targetBpmMode === "fixed" && fixedTargetBpm === bpm
+                            ? "border-amber-400/70 bg-amber-500/20 text-amber-200 font-semibold"
+                            : "border-white/10 bg-[#131317] text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {bpm}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

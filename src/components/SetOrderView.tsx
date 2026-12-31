@@ -880,14 +880,19 @@ export function SetOrderView({
                     <button
                       type="button"
                       onClick={() => {
-                        const f = exportSetOrderAsRekordboxXml(playlist, workingEntries, hotCuesMap);
+                        const f = exportSetOrderAsRekordboxXml(
+                          playlist,
+                          workingEntries,
+                          hotCuesMap,
+                          mixPointsMap
+                        );
                         setShowExportMenu(false);
                         onNotice(`Downloaded ${f}.`);
                       }}
                       className="w-full px-3.5 py-2 text-left hover:bg-white/5 transition-colors flex flex-col gap-0.5"
                     >
                       <span className="text-xs text-zinc-100">Rekordbox XML (.xml)</span>
-                      <span className="text-[11px] text-zinc-500">BPM, Camelot &amp; Hot Cues 1–4</span>
+                      <span className="text-[11px] text-zinc-500">BPM, Camelot, Hot Cues &amp; Mix-In/Out</span>
                     </button>
                     <button
                       type="button"

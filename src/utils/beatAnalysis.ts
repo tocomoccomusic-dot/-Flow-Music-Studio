@@ -3,6 +3,9 @@ export interface TrackAudioAnalysis {
   firstBeatSec: number;
   mixInSec: number;
   mixOutSec: number;
+  introEndSec: number;
+  dropSec: number;
+  outroStartSec: number;
   durationSec: number;
   overviewPeaks: number[]; // 140 bars
   hiResPeaks: number[]; // 480 bars for zoomed beatmatch view
@@ -36,6 +39,9 @@ function createFallbackAnalysis(seedStr: string, hintBpm?: number | null, hintDu
     firstBeatSec: 0,
     mixInSec: 0,
     mixOutSec: Math.max(0, dur - 8),
+    introEndSec: Math.min(dur * 0.25, 32),
+    dropSec: Math.min(dur * 0.3, 45),
+    outroStartSec: Math.max(0, dur - 38),
     durationSec: dur,
     overviewPeaks: makePeaks(140),
     hiResPeaks: makePeaks(480),
@@ -184,15 +190,75 @@ function analyzeAudioBuffer(
   }
   if (mixOutSec <= mixInSec + 10) mixOutSec = durationSec;
 
+  // Detect structural phrase markers (introEndSec, dropSec, outroStartSec) using 2-second smoothed low-end windows
+  const winSec = 2;
+  const numWins = Math.max(1, Math.floor(totalFrames / (frameRate * winSec)));
+  const winEnergy = new Float32Array(numWins);
+  let maxWinEnergy = 0.001;
+  for (let w = 0; w < numWins; w++) {
+    const f0 = w * frameRate * winSec;
+    const f1 = Math.min(totalFrames, f0 + frameRate * winSec);
+    let s = 0;
+    for (let f = f0; f < f1; f++) s += env[f];
+    const avg = s / Math.max(1, f1 - f0);
+    winEnergy[w] = avg;
+    if (avg > maxWinEnergy) maxWinEnergy = avg;
+  }
+
+  // First sustained high-energy kick entry (intro end / groove drop)
+  let introEndSec = Math.min(durationSec * 0.25, 32);
+  for (let w = 0; w < Math.floor(numWins * 0.55); w++) {
+    if (winEnergy[w] >= maxWinEnergy * 0.72) {
+      introEndSec = snapToBarSimple(w * winSec, bestPhase, bestBpm, durationSec);
+      break;
+    }
+  }
+
+  // Main energy drop (biggest upward energy jump in the first 60% of the track)
+  let dropSec = introEndSec;
+  let bestJump = 0;
+  for (let w = 1; w < Math.floor(numWins * 0.6); w++) {
+    const jump = winEnergy[w] - winEnergy[w - 1];
+    if (jump > bestJump && winEnergy[w] >= maxWinEnergy * 0.65) {
+      bestJump = jump;
+      dropSec = snapToBarSimple(w * winSec, bestPhase, bestBpm, durationSec);
+    }
+  }
+
+  // Outro groove strip point (where sustained body energy tapers off in the last 35% of the track,
+  // ensuring at least 30s room for a long Seth Troxler blend when track length allows)
+  let outroStartSec = Math.max(mixInSec + 16, durationSec - 36);
+  const searchStartW = Math.floor(numWins * 0.55);
+  for (let w = numWins - 1; w >= searchStartW; w--) {
+    if (winEnergy[w] >= maxWinEnergy * 0.70) {
+      const candidate = snapToBarSimple(w * winSec, bestPhase, bestBpm, durationSec);
+      // Guarantee >=30s before end on tracks longer than 75s
+      outroStartSec =
+        durationSec > 75
+          ? Math.max(mixInSec + 16, Math.min(durationSec - 32, candidate))
+          : Math.max(mixInSec + 8, candidate);
+      break;
+    }
+  }
+
   return {
     bpm: bestBpm,
     firstBeatSec: bestPhase,
     mixInSec,
     mixOutSec,
+    introEndSec,
+    dropSec,
+    outroStartSec,
     durationSec,
     overviewPeaks,
     hiResPeaks,
   };
+}
+
+function snapToBarSimple(sec: number, firstBeat: number, bpm: number, durationSec: number): number {
+  const barSec = (60 / Math.max(40, bpm || 126)) * 4;
+  const k = Math.round((sec - firstBeat) / barSec);
+  return Math.max(0, Math.min(durationSec, firstBeat + k * barSec));
 }
 
 export function getCachedTrackAnalysis(url: string | null | undefined): TrackAudioAnalysis | null {

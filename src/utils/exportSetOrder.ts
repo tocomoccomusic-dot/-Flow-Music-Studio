@@ -1,6 +1,6 @@
 import type { FlowPlaylist, FlowTrack, SequenceResult } from "../types";
 import { parseCamelotKey } from "./camelot";
-import type { HotCue, TrackUserMeta } from "./djStorage";
+import type { HotCue, TrackMixPoints, TrackUserMeta } from "./djStorage";
 
 export interface SequencedEntry {
   track: FlowTrack;
@@ -326,7 +326,8 @@ function escapeXml(raw: string | number | null | undefined): string {
 export function buildRekordboxXmlString(
   playlist: FlowPlaylist,
   entries: SequencedEntry[],
-  hotCuesMap: Record<string, HotCue[]> = {}
+  hotCuesMap: Record<string, HotCue[]> = {},
+  mixPointsMap: Record<string, TrackMixPoints> = {}
 ): { xml: string; filename: string } {
   const collectionXml = entries
     .map(({ track }, idx) => {
@@ -336,12 +337,22 @@ export function buildRekordboxXmlString(
       const bpm = track.bpm ?? 126;
       const totalSec = Math.max(0, Math.round(track.durationSec || 0));
       const cues = hotCuesMap[track.id] ?? [];
-      const cueXml = cues
-        .map(
-          (c) =>
-            `      <POSITION_MARK Name="Cue ${c.slot}" Type="0" Start="${c.timeSec.toFixed(3)}" Num="${c.slot - 1}" />`
-        )
-        .join("\n");
+      const mixPts = mixPointsMap[track.id];
+      const marks: string[] = cues.map(
+        (c) =>
+          `      <POSITION_MARK Name="Cue ${c.slot}" Type="0" Start="${c.timeSec.toFixed(3)}" Num="${c.slot - 1}" />`
+      );
+      if (mixPts && typeof mixPts.mixInSec === "number" && mixPts.mixInSec >= 0) {
+        marks.push(
+          `      <POSITION_MARK Name="MIX IN" Type="0" Start="${mixPts.mixInSec.toFixed(3)}" Num="-1" />`
+        );
+      }
+      if (mixPts && typeof mixPts.mixOutSec === "number" && mixPts.mixOutSec > 0) {
+        marks.push(
+          `      <POSITION_MARK Name="MIX OUT" Type="0" Start="${mixPts.mixOutSec.toFixed(3)}" Num="-1" />`
+        );
+      }
+      const cueXml = marks.join("\n");
       const tempoXml = `      <TEMPO Inizio="0.000" Bpm="${bpm.toFixed(2)}" Metro="4/4" Battito="1" />`;
 
       return [
@@ -382,9 +393,10 @@ export function buildRekordboxXmlString(
 export function exportSetOrderAsRekordboxXml(
   playlist: FlowPlaylist,
   entries: SequencedEntry[],
-  hotCuesMap: Record<string, HotCue[]> = {}
+  hotCuesMap: Record<string, HotCue[]> = {},
+  mixPointsMap: Record<string, TrackMixPoints> = {}
 ): string {
-  const { xml, filename } = buildRekordboxXmlString(playlist, entries, hotCuesMap);
+  const { xml, filename } = buildRekordboxXmlString(playlist, entries, hotCuesMap, mixPointsMap);
   triggerDownload(xml, filename, "application/xml;charset=utf-8");
   return filename;
 }

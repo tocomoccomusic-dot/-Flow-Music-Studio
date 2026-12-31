@@ -1,14 +1,16 @@
-export type EchoDivision = "0.5" | "0.75" | "1";
+export type EchoDivision = "0.25" | "0.375" | "0.5" | "0.75" | "1";
 
 export interface DeckFxState {
-  echoAmount: number; // 0..0.75
+  echoAmount: number; // 0..0.75 dub send level
   echoDivision: EchoDivision;
+  echoFeedback: number; // 0.2..0.78 feedback regeneration
   reverbAmount: number; // 0..0.75
 }
 
 export const DEFAULT_FX_STATE: DeckFxState = {
   echoAmount: 0,
   echoDivision: "0.75",
+  echoFeedback: 0.48,
   reverbAmount: 0,
 };
 
@@ -18,6 +20,7 @@ export interface DeckFxNodes {
   delay: DelayNode;
   delayFeedback: GainNode;
   delayTone: BiquadFilterNode;
+  delayToneLp: BiquadFilterNode;
   delayWet: GainNode;
   convolver: ConvolverNode;
   reverbWet: GainNode;
@@ -56,25 +59,31 @@ export function createDeckFxNodes(ctx: AudioContext): DeckFxNodes {
   // Dry pass-through
   input.connect(output);
 
-  // BPM-synced Echo branch
+  // BPM-synced Analog Dub Echo branch (HPF 300 Hz + Tape LPF 2.4 kHz damping in feedback loop)
   const delay = ctx.createDelay(2.5);
   delay.delayTime.value = 0.357;
 
   const delayFeedback = ctx.createGain();
-  delayFeedback.gain.value = 0.42;
+  delayFeedback.gain.value = 0.48;
 
   const delayTone = ctx.createBiquadFilter();
   delayTone.type = "highpass";
-  delayTone.frequency.value = 280; // Keep sub-bass out of delay tail
+  delayTone.frequency.value = 300; // Keep sub-bass out of delay tail
+
+  const delayToneLp = ctx.createBiquadFilter();
+  delayToneLp.type = "lowpass";
+  delayToneLp.frequency.value = 2400; // Warm tape/dub darkening on each repeat
+  delayToneLp.Q.value = 0.7;
 
   const delayWet = ctx.createGain();
   delayWet.gain.value = 0;
 
   input.connect(delay);
   delay.connect(delayTone);
-  delayTone.connect(delayFeedback);
+  delayTone.connect(delayToneLp);
+  delayToneLp.connect(delayFeedback);
   delayFeedback.connect(delay);
-  delayTone.connect(delayWet);
+  delayToneLp.connect(delayWet);
   delayWet.connect(output);
 
   // Club Reverb branch
@@ -99,6 +108,7 @@ export function createDeckFxNodes(ctx: AudioContext): DeckFxNodes {
     delay,
     delayFeedback,
     delayTone,
+    delayToneLp,
     delayWet,
     convolver,
     reverbWet,
@@ -117,9 +127,10 @@ export function applyDeckFx(
   const beatSec = 60 / safeBpm;
   const div = Number.parseFloat(fx.echoDivision) || 0.75;
   const delaySec = Math.max(0.05, Math.min(2.0, beatSec * div));
+  const fbTarget = Math.max(0, Math.min(0.78, fx.echoFeedback ?? 0.48));
 
   nodes.delay.delayTime.setTargetAtTime(delaySec, now, 0.03);
-  nodes.delayWet.gain.setTargetAtTime(Math.max(0, Math.min(0.8, fx.echoAmount)), now, 0.02);
-  nodes.delayFeedback.gain.setTargetAtTime(fx.echoAmount > 0.02 ? 0.44 : 0, now, 0.03);
+  nodes.delayWet.gain.setTargetAtTime(Math.max(0, Math.min(0.85, fx.echoAmount)), now, 0.02);
+  nodes.delayFeedback.gain.setTargetAtTime(fx.echoAmount > 0.015 ? fbTarget : Math.min(0.45, fbTarget), now, 0.04);
   nodes.reverbWet.gain.setTargetAtTime(Math.max(0, Math.min(0.85, fx.reverbAmount)), now, 0.02);
 }

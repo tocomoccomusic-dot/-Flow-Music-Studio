@@ -1,5 +1,10 @@
 import { useEffect, useRef } from "react";
-import { FILTER_MAX, FILTER_MIN, formatFilterReadout } from "../utils/filterAudio";
+import {
+  FILTER_MAX,
+  FILTER_MIN,
+  formatFilterReadout,
+  type FilterSweepStyle,
+} from "../utils/filterAudio";
 
 interface FilterKnobProps {
   value: number; // -100 (LPF) to 0 (flat) to +100 (HPF)
@@ -9,6 +14,8 @@ interface FilterKnobProps {
   label?: string;
   size?: "sm" | "md";
   accent?: "zinc" | "amber";
+  resonance?: number;
+  sweepStyle?: FilterSweepStyle;
 }
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
@@ -33,6 +40,8 @@ export function FilterKnob({
   label = "Filter",
   size = "md",
   accent = "zinc",
+  resonance = 4.5,
+  sweepStyle = "dual",
 }: FilterKnobProps) {
   const dragRef = useRef<{ startY: number; startVal: number } | null>(null);
   const knobRef = useRef<HTMLDivElement | null>(null);
@@ -50,15 +59,17 @@ export function FilterKnob({
   const isHpf = clamped >= 2;
   const activeStroke = !enabled
     ? "rgba(255,255,255,0.18)"
-    : isLpf
-      ? "#38bdf8"
-      : isHpf
-        ? accent === "amber"
-          ? "#f59e0b"
-          : "#f59e0b"
-        : "rgba(255,255,255,0.35)";
+    : sweepStyle === "bpf"
+      ? "#a855f7"
+      : isLpf
+        ? "#38bdf8"
+        : isHpf
+          ? accent === "amber"
+            ? "#f59e0b"
+            : "#f59e0b"
+          : "rgba(255,255,255,0.35)";
 
-  const readout = formatFilterReadout(clamped, enabled);
+  const readout = formatFilterReadout(clamped, enabled, resonance, sweepStyle);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();

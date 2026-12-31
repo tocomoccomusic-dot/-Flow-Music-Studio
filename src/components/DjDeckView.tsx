@@ -42,7 +42,7 @@ import {
   type EqKillState,
   type EqState,
 } from "../utils/eqAudio";
-import { applySweepFilter } from "../utils/filterAudio";
+import { applySweepFilter, type FilterSweepStyle } from "../utils/filterAudio";
 import {
   applyDeckFx,
   createDeckFxNodes,
@@ -57,7 +57,7 @@ import {
   snapTimeToBeatGrid,
   type TrackAudioAnalysis,
 } from "../utils/beatAnalysis";
-import { getHarmonicMatch } from "../utils/camelot";
+import { getHarmonicMatch, suggestKeyShiftSemitones } from "../utils/camelot";
 import type { HotCue } from "../utils/djStorage";
 import { SAMPLER_PADS, triggerSamplerPad, type SamplerPadId } from "../utils/djSampler";
 import {
@@ -245,10 +245,24 @@ export function DjDeckView({
   const [eqKillB, setEqKillB] = useState<EqKillState>(DEFAULT_EQ_KILL);
   const [filterA, setFilterA] = useState(0);
   const [filterEnabledA, setFilterEnabledA] = useState(false);
+  const [filterResA, setFilterResA] = useState(5.2);
+  const [filterStyleA, setFilterStyleA] = useState<FilterSweepStyle>("dual");
   const [filterB, setFilterB] = useState(0);
   const [filterEnabledB, setFilterEnabledB] = useState(false);
+  const [filterResB, setFilterResB] = useState(5.2);
+  const [filterStyleB, setFilterStyleB] = useState<FilterSweepStyle>("dual");
 
-  // Per-deck FX Rack (Echo + Reverb)
+  // Auto-save live booth recordings to Google Drive (remembered preference)
+  const [autoSaveRecDrive, setAutoSaveRecDrive] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("flow_studio_live_rec_autosave_drive_v1") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const autoSavedRecUrlRef = useRef<string | null>(null);
+
+  // Per-deck FX Rack (Dub Echo Send + Reverb)
   const [fxA, setFxA] = useState<DeckFxState>(DEFAULT_FX_STATE);
   const [fxB, setFxB] = useState<DeckFxState>(DEFAULT_FX_STATE);
 
@@ -563,12 +577,12 @@ export function DjDeckView({
       if (deck === "A") {
         setAnalyserA(analyser);
         applyEqNodes(ref.current, ctx, eqA, eqKillA);
-        applySweepFilter(sweep, ctx, filterA, filterEnabledA, 5.2);
+        applySweepFilter(sweep, ctx, filterA, filterEnabledA, filterResA, filterStyleA);
         applyDeckFx(fx, ctx, fxA, effectiveBpmA);
       } else {
         setAnalyserB(analyser);
         applyEqNodes(ref.current, ctx, eqB, eqKillB);
-        applySweepFilter(sweep, ctx, filterB, filterEnabledB, 5.2);
+        applySweepFilter(sweep, ctx, filterB, filterEnabledB, filterResB, filterStyleB);
         applyDeckFx(fx, ctx, fxB, effectiveBpmB);
       }
       return ref.current;
@@ -583,6 +597,10 @@ export function DjDeckView({
       filterB,
       filterEnabledA,
       filterEnabledB,
+      filterResA,
+      filterResB,
+      filterStyleA,
+      filterStyleB,
       fxA,
       fxB,
       effectiveBpmA,
@@ -705,11 +723,25 @@ export function DjDeckView({
     applyEqNodes(nodeBRef.current, ctxRef.current, eqB, eqKillB);
   }, [eqB, eqKillB]);
   useEffect(() => {
-    applySweepFilter(nodeARef.current?.sweep ?? null, ctxRef.current, filterA, filterEnabledA, 5.2);
-  }, [filterA, filterEnabledA]);
+    applySweepFilter(
+      nodeARef.current?.sweep ?? null,
+      ctxRef.current,
+      filterA,
+      filterEnabledA,
+      filterResA,
+      filterStyleA
+    );
+  }, [filterA, filterEnabledA, filterResA, filterStyleA]);
   useEffect(() => {
-    applySweepFilter(nodeBRef.current?.sweep ?? null, ctxRef.current, filterB, filterEnabledB, 5.2);
-  }, [filterB, filterEnabledB]);
+    applySweepFilter(
+      nodeBRef.current?.sweep ?? null,
+      ctxRef.current,
+      filterB,
+      filterEnabledB,
+      filterResB,
+      filterStyleB
+    );
+  }, [filterB, filterEnabledB, filterResB, filterStyleB]);
   useEffect(() => {
     applyDeckFx(nodeARef.current?.fx ?? null, ctxRef.current, fxA, effectiveBpmA);
   }, [fxA, effectiveBpmA]);
@@ -1201,8 +1233,12 @@ export function DjDeckView({
         incomingAudio.playbackRate = Math.max(0.5, Math.min(2, ratio + nudgeB));
         if (analysisA && analysisB) {
           const curA = audioARef.current?.currentTime ?? timeA;
+          const baseInB =
+            incomingAudio.currentTime < 1.5 && analysisB.mixInSec > 0.5
+              ? analysisB.mixInSec
+              : incomingAudio.currentTime;
           const aligned = computePhaseAlignedTime(
-            incomingAudio.currentTime,
+            baseInB,
             normInBpm,
             analysisB.firstBeatSec,
             curA,
@@ -1220,8 +1256,12 @@ export function DjDeckView({
         incomingAudio.playbackRate = Math.max(0.5, Math.min(2, ratio + nudgeA));
         if (analysisA && analysisB) {
           const curB = audioBRef.current?.currentTime ?? timeB;
+          const baseInA =
+            incomingAudio.currentTime < 1.5 && analysisA.mixInSec > 0.5
+              ? analysisA.mixInSec
+              : incomingAudio.currentTime;
           const aligned = computePhaseAlignedTime(
-            incomingAudio.currentTime,
+            baseInA,
             normInBpm,
             analysisA.firstBeatSec,
             curB,
@@ -1412,11 +1452,15 @@ export function DjDeckView({
 
     const leadSec =
       autoMixStyle === "troxler" ? Math.max(30, autoMixDuration) : Math.max(8, autoMixDuration);
+    const activeAnalysis = isSoloA ? analysisA : analysisB;
+    const targetTriggerSec = activeAnalysis?.outroStartSec
+      ? Math.min(activeAnalysis.outroStartSec, activeDur - Math.min(leadSec, activeDur * 0.45))
+      : activeDur - leadSec;
     const remainingSec = (activeDur - activeTime) / activeRate;
     const triggerKey = `${activeDeck}:${activeTrack.id}`;
 
     if (
-      remainingSec <= leadSec + 0.5 &&
+      activeTime >= Math.max(12, targetTriggerSec) &&
       remainingSec > 2 &&
       autoDjTriggeredKeyRef.current !== triggerKey
     ) {
@@ -1644,6 +1688,23 @@ export function DjDeckView({
       setSavingRecDrive(false);
     }
   };
+
+  // Auto-save finished live recording to Google Drive when opted in
+  useEffect(() => {
+    if (
+      autoSaveRecDrive &&
+      driveConnected &&
+      onSaveRecordingToDrive &&
+      recordedMix &&
+      !recDriveSaved &&
+      !savingRecDrive &&
+      autoSavedRecUrlRef.current !== recordedMix.url
+    ) {
+      autoSavedRecUrlRef.current = recordedMix.url;
+      void handleSaveRecordingToDrive();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSaveRecDrive, driveConnected, recordedMix, recDriveSaved, savingRecDrive]);
 
   // Booth Keyboard Shortcuts
   useEffect(() => {
@@ -2177,10 +2238,19 @@ export function DjDeckView({
     const setFilter = isA ? setFilterA : setFilterB;
     const filterEnabled = isA ? filterEnabledA : filterEnabledB;
     const setFilterEnabled = isA ? setFilterEnabledA : setFilterEnabledB;
+    const filterRes = isA ? filterResA : filterResB;
+    const setFilterRes = isA ? setFilterResA : setFilterResB;
+    const filterStyle = isA ? filterStyleA : filterStyleB;
+    const setFilterStyle = isA ? setFilterStyleA : setFilterStyleB;
+    const deckAnalysis = isA ? analysisA : analysisB;
     const fx = isA ? fxA : fxB;
     const setFx = isA ? setFxA : setFxB;
     const effectiveBpm = isA ? effectiveBpmA : effectiveBpmB;
     const otherTrack = isA ? deckBTrack : deckATrack;
+    const keyShiftHint =
+      track?.musicalKey && otherTrack?.musicalKey
+        ? suggestKeyShiftSemitones(otherTrack.musicalKey, track.musicalKey)
+        : null;
     const cues = isA ? cuesA : cuesB;
     const loop = isA ? loopA : loopB;
     const setLoop = isA ? setLoopA : setLoopB;
@@ -2660,24 +2730,135 @@ export function DjDeckView({
           </div>
         </div>
 
-        {/* Filter + Trim Gain */}
-        <div className={`${compactBooth ? "pt-2 gap-3" : "pt-3 gap-4"} border-t border-white/[0.06] flex items-center justify-between`}>
-          <div className="flex items-center gap-2">
+        {/* Auto-detected Phrase Markers (IN / DROP / OUT) + Harmonic Key Shift Advisor */}
+        {(deckAnalysis || (keyShiftHint && keyShiftHint.semitones !== 0)) && (
+          <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            {deckAnalysis && (
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = isA ? audioARef.current : audioBRef.current;
+                    if (el) el.currentTime = deckAnalysis.mixInSec;
+                    if (isA) setTimeA(deckAnalysis.mixInSec);
+                    else setTimeB(deckAnalysis.mixInSec);
+                  }}
+                  title="Jump to detected Mix-In point"
+                  className="px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                >
+                  IN {formatClock(deckAnalysis.mixInSec)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = isA ? audioARef.current : audioBRef.current;
+                    if (el) el.currentTime = deckAnalysis.dropSec;
+                    if (isA) setTimeA(deckAnalysis.dropSec);
+                    else setTimeB(deckAnalysis.dropSec);
+                  }}
+                  title="Jump to detected energy drop"
+                  className="px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+                >
+                  DROP {formatClock(deckAnalysis.dropSec)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = isA ? audioARef.current : audioBRef.current;
+                    if (el) el.currentTime = deckAnalysis.outroStartSec;
+                    if (isA) setTimeA(deckAnalysis.outroStartSec);
+                    else setTimeB(deckAnalysis.outroStartSec);
+                  }}
+                  title="Jump to detected Auto-DJ Outro trigger"
+                  className="px-1.5 py-0.5 rounded border border-sky-500/35 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20"
+                >
+                  OUT {formatClock(deckAnalysis.outroStartSec)}
+                </button>
+              </div>
+            )}
+            {keyShiftHint && keyShiftHint.semitones !== 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const factor = Math.pow(2, keyShiftHint.semitones / 12);
+                  if (isA) setKeyLockA(false);
+                  else setKeyLockB(false);
+                  setRate(Math.max(0.85, Math.min(1.15, factor)));
+                }}
+                title={`Transpose ${keyShiftHint.semitones > 0 ? "+" : ""}${keyShiftHint.semitones} semitone(s) to ${keyShiftHint.targetCode} (${keyShiftHint.targetLabel}) for harmonic match`}
+                className="px-1.5 py-0.5 rounded border border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+              >
+                Key {keyShiftHint.semitones > 0 ? "+" : ""}
+                {keyShiftHint.semitones}st → {keyShiftHint.targetCode}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Xone:92 Resonant Dual Filter + Trim Gain */}
+        <div className={`${compactBooth ? "pt-2 gap-3" : "pt-3 gap-4"} border-t border-white/[0.06] flex flex-wrap items-center justify-between`}>
+          <div className="flex items-center gap-2.5">
             <FilterKnob
               value={filter}
               enabled={filterEnabled}
+              resonance={filterRes}
+              sweepStyle={filterStyle}
               onChange={(val) => {
                 if (!filterEnabled && Math.abs(val) >= 2) setFilterEnabled(true);
                 setFilter(val);
               }}
               onToggleEnabled={() => setFilterEnabled((v) => !v)}
-              label="LPF / HPF"
+              label={filterStyle === "bpf" ? "Xone BPF" : "LPF / HPF"}
               size={compactBooth ? "sm" : "md"}
               accent={accent}
             />
+            <div className="space-y-1 min-w-[78px]">
+              <div className="inline-flex rounded border border-white/10 bg-[#0b0b0d] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setFilterStyle("dual")}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
+                    filterStyle === "dual"
+                      ? activeBtn
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                >
+                  LP/HP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterStyle("bpf");
+                    if (!filterEnabled) setFilterEnabled(true);
+                  }}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
+                    filterStyle === "bpf"
+                      ? "bg-purple-500 text-white"
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                >
+                  BPF
+                </button>
+              </div>
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[9px] font-mono text-zinc-500">
+                  <span>RES Q</span>
+                  <span>{filterRes.toFixed(1)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={12}
+                  step={0.5}
+                  value={filterRes}
+                  onChange={(e) => setFilterRes(Number(e.target.value))}
+                  className={`studio-slider w-full ${isA ? "" : "amber"}`}
+                />
+              </label>
+            </div>
             {renderMidiOverlayBadge(isA ? "deckA.filter" : "deckB.filter")}
           </div>
-          <label className="flex-1 max-w-[160px] space-y-1">
+          <label className="flex-1 max-w-[140px] space-y-1">
             <div className="flex items-center justify-between gap-1 text-[11px] font-mono text-zinc-400 tabular-nums">
               <div className="flex items-center gap-1.5">
                 <span>Trim Gain</span>
@@ -2698,24 +2879,32 @@ export function DjDeckView({
           </label>
         </div>
 
-        {/* FX Rack: BPM-Synced Echo + Reverb */}
+        {/* FX Rack: Analog Dub Echo Send (Tape Damped) + Club Reverb */}
         <div className={`${compactBooth ? "pt-2 gap-2.5" : "pt-3 gap-3"} border-t border-white/[0.06] grid grid-cols-1 sm:grid-cols-2`}>
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
-              <span>Echo ({Math.round((fx.echoAmount / 0.75) * 100)}%)</span>
-              <div className="inline-flex gap-1">
-                {(["0.5", "0.75", "1"] as EchoDivision[]).map((div) => (
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono text-zinc-400">
+              <span>Dub Send ({Math.round((fx.echoAmount / 0.75) * 100)}%)</span>
+              <div className="inline-flex gap-0.5">
+                {(["0.25", "0.375", "0.5", "0.75", "1"] as EchoDivision[]).map((div) => (
                   <button
                     key={div}
                     type="button"
                     onClick={() => setFx((prev) => ({ ...prev, echoDivision: div }))}
-                    className={`px-1.5 py-0.5 rounded text-[10px] border transition-colors ${
+                    className={`px-1 py-0.5 rounded text-[9px] border transition-colors ${
                       fx.echoDivision === div
                         ? activeBtn
                         : "border-white/10 text-zinc-500 hover:text-zinc-200"
                     }`}
                   >
-                    {div === "0.5" ? "1/2" : div === "0.75" ? "3/4" : "1b"}
+                    {div === "0.25"
+                      ? "1/4"
+                      : div === "0.375"
+                        ? "3/8"
+                        : div === "0.5"
+                          ? "1/2"
+                          : div === "0.75"
+                            ? "3/4"
+                            : "1b"}
                   </button>
                 ))}
               </div>
@@ -2730,6 +2919,18 @@ export function DjDeckView({
               onChange={(e) => setFx((prev) => ({ ...prev, echoAmount: Number(e.target.value) }))}
               className={`studio-slider w-full ${isA ? "" : "amber"}`}
             />
+            <div className="flex items-center gap-2 text-[9px] font-mono text-zinc-500">
+              <span className="shrink-0">FB {Math.round((fx.echoFeedback ?? 0.48) * 100)}%</span>
+              <input
+                type="range"
+                min={0.2}
+                max={0.78}
+                step={0.02}
+                value={fx.echoFeedback ?? 0.48}
+                onChange={(e) => setFx((prev) => ({ ...prev, echoFeedback: Number(e.target.value) }))}
+                className={`studio-slider w-full ${isA ? "" : "amber"}`}
+              />
+            </div>
           </div>
 
           <label className="space-y-1.5">
@@ -3036,31 +3237,56 @@ export function DjDeckView({
                 .CUE Sheet
               </button>
               {onSaveRecordingToDrive && (
-                <button
-                  type="button"
-                  disabled={savingRecDrive || convertingRecMp3}
-                  onClick={handleSaveRecordingToDrive}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors disabled:opacity-50 flex items-center gap-1.5 ${
-                    recDriveSaved
-                      ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
-                      : "border-amber-400/50 bg-amber-400/15 text-amber-200 hover:bg-amber-400/25"
-                  }`}
-                >
-                  {savingRecDrive ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : recDriveSaved ? (
-                    <Check className="w-3.5 h-3.5" />
-                  ) : (
-                    <HardDrive className="w-3.5 h-3.5" />
-                  )}
-                  {savingRecDrive
-                    ? "Saving MP3 + .CUE..."
-                    : recDriveSaved
-                    ? "Saved to Drive"
-                    : driveConnected
-                    ? "Save MP3 + .CUE to Drive"
-                    : "Sign in & Save to Drive"}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingRecDrive || convertingRecMp3}
+                    onClick={handleSaveRecordingToDrive}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors disabled:opacity-50 flex items-center gap-1.5 ${
+                      recDriveSaved
+                        ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                        : "border-amber-400/50 bg-amber-400/15 text-amber-200 hover:bg-amber-400/25"
+                    }`}
+                  >
+                    {savingRecDrive ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : recDriveSaved ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <HardDrive className="w-3.5 h-3.5" />
+                    )}
+                    {savingRecDrive
+                      ? "Saving MP3 + .CUE..."
+                      : recDriveSaved
+                      ? "Saved to Drive"
+                      : driveConnected
+                      ? "Save MP3 + .CUE to Drive"
+                      : "Sign in & Save to Drive"}
+                  </button>
+                  <label
+                    className="inline-flex items-center gap-1.5 text-[11px] font-mono text-zinc-400 cursor-pointer"
+                    title="Automatically upload future finished recordings to Google Drive"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoSaveRecDrive}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setAutoSaveRecDrive(checked);
+                        try {
+                          localStorage.setItem(
+                            "flow_studio_live_rec_autosave_drive_v1",
+                            checked ? "1" : "0"
+                          );
+                        } catch {
+                          // ignore storage error
+                        }
+                      }}
+                      className="accent-emerald-500"
+                    />
+                    Auto-save
+                  </label>
+                </div>
               )}
               <a
                 href={recordedMix.url}

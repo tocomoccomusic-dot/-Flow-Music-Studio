@@ -178,3 +178,69 @@ export function getHarmonicMatch(
     description: `Non-adjacent key (${ref.code} -> ${cand.code}): mix over drums or apply HPF/LPF transition.`,
   };
 }
+
+export interface KeyShiftSuggestion {
+  semitones: number; // -2..+2 (0 = already harmonic)
+  targetCode: string;
+  targetLabel: string;
+  relation: HarmonicRelation;
+}
+
+/**
+ * Computes the smallest semitone transpose (-2..+2) on `candidateKey` so it blends
+ * harmonically with `referenceKey` on the Camelot Wheel.
+ * (+1 semitone = +7 steps mod 12 on the Circle of Fifths)
+ */
+export function suggestKeyShiftSemitones(
+  referenceKey: string | null | undefined,
+  candidateKey: string | null | undefined
+): KeyShiftSuggestion | null {
+  const ref = parseCamelotKey(referenceKey);
+  const cand = parseCamelotKey(candidateKey);
+  if (!ref || !cand) return null;
+
+  const baseMatch = getHarmonicMatch(ref.code, cand.code);
+  if (
+    baseMatch &&
+    (baseMatch.relation === "exact" ||
+      baseMatch.relation === "relative" ||
+      baseMatch.relation === "adjacent-up" ||
+      baseMatch.relation === "adjacent-down")
+  ) {
+    return {
+      semitones: 0,
+      targetCode: cand.code,
+      targetLabel: cand.label,
+      relation: baseMatch.relation,
+    };
+  }
+
+  const order = [0, 1, -1, 2, -2];
+  let best: KeyShiftSuggestion | null = null;
+  const rank = (rel: HarmonicRelation) => {
+    if (rel === "exact") return 0;
+    if (rel === "relative") return 1;
+    if (rel === "adjacent-up" || rel === "adjacent-down") return 2;
+    if (rel === "energy") return 3;
+    return 4;
+  };
+
+  for (const st of order) {
+    const shiftedNum = (((cand.number - 1 + st * 7) % 12) + 12) % 12 + 1;
+    const shiftedCode = `${shiftedNum}${cand.letter}`;
+    const match = getHarmonicMatch(ref.code, shiftedCode);
+    if (!match) continue;
+    if (!best || rank(match.relation) < rank(best.relation)) {
+      best = {
+        semitones: st,
+        targetCode: shiftedCode,
+        targetLabel: CAMELOT_LABELS[shiftedCode] ?? shiftedCode,
+        relation: match.relation,
+      };
+      if (match.relation === "exact") break;
+    }
+  }
+
+  return best;
+}
+

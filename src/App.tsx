@@ -2231,7 +2231,8 @@ export default function App() {
                             const file = exportSetOrderAsRekordboxXml(
                               selectedPlaylist,
                               entries,
-                              hotCuesMap
+                              hotCuesMap,
+                              mixPointsMap
                             );
                             setShowPlaylistExportMenu(false);
                             showNotice(`Downloaded ${file}.`);
@@ -2239,7 +2240,7 @@ export default function App() {
                           className="w-full px-3.5 py-2 text-left hover:bg-white/5 transition-colors flex flex-col gap-0.5"
                         >
                           <span className="text-xs font-medium text-zinc-100">Rekordbox XML (.xml)</span>
-                          <span className="text-[11px] text-zinc-500">Tracks, BPM, Camelot &amp; Hot Cues</span>
+                          <span className="text-[11px] text-zinc-500">Tracks, BPM, Camelot, Hot Cues &amp; Mix-In/Out</span>
                         </button>
                         <button
                           type="button"
