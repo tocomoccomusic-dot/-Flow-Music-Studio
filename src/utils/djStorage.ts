@@ -52,6 +52,16 @@ export interface SavedSet {
   createdAt: string;
 }
 
+export interface AnalyzedTrackMeta {
+  bpm: number | null;
+  musicalKey: string | null;
+  energy?: number;
+  mixInSec?: number;
+  mixOutSec?: number;
+  durationSec?: number;
+  analyzedAt: string;
+}
+
 export interface StudioCloudSnapshot {
   version: number;
   updatedAt: string;
@@ -62,6 +72,7 @@ export interface StudioCloudSnapshot {
   mixPointsMap: Record<string, TrackMixPoints>;
   transitionOverrides: Record<string, TransitionOverride>;
   driveCrateTracks: DriveCrateTrackRef[];
+  analyzedMeta?: Record<string, AnalyzedTrackMeta>;
 }
 
 export const PRESET_TRACK_TAGS = [
@@ -81,6 +92,7 @@ const SAVED_SETS_KEY = "flow_studio_saved_sets_v1";
 const MIX_POINTS_KEY = "flow_studio_mix_points_v1";
 const TRANSITION_OVERRIDES_KEY = "flow_studio_transition_overrides_v1";
 const DRIVE_CRATE_TRACKS_KEY = "flow_studio_drive_crate_tracks_v1";
+const ANALYZED_META_KEY = "flow_studio_analyzed_meta_v1";
 
 function safeRead<T>(key: string, fallback: T): T {
   try {
@@ -154,6 +166,14 @@ export function loadDriveCrateTracks(): DriveCrateTrackRef[] {
 
 export function saveDriveCrateTracks(tracks: DriveCrateTrackRef[]): void {
   safeWrite(DRIVE_CRATE_TRACKS_KEY, tracks);
+}
+
+export function loadAllAnalyzedMeta(): Record<string, AnalyzedTrackMeta> {
+  return safeRead<Record<string, AnalyzedTrackMeta>>(ANALYZED_META_KEY, {});
+}
+
+export function saveAllAnalyzedMeta(map: Record<string, AnalyzedTrackMeta>): void {
+  safeWrite(ANALYZED_META_KEY, map);
 }
 
 export function transitionPairKey(fromTrackId: string, toTrackId: string): string {

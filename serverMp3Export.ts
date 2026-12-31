@@ -4,6 +4,7 @@ import os from "os";
 import path from "path";
 import { spawn } from "child_process";
 import { analyzeAudioFileOnServer, type ServerTrackAnalysis } from "./serverAudioAnalysis.ts";
+import { getFfmpegPath } from "./serverFfmpegBin.ts";
 
 export type TransitionCurveType = "bass-swap" | "smooth" | "filter-cut" | "drop";
 
@@ -45,11 +46,12 @@ export interface Mp3ExportJob {
   mixPlan?: MixPlanEntry[];
   error?: string;
   createdAt: number;
+  completedAt?: number;
 }
 
 const jobs = new Map<string, Mp3ExportJob>();
 const JOB_ROOT_DIR = path.join(os.tmpdir(), "flow-mp3-jobs");
-const JOB_TTL_MS = 30 * 60 * 1000;
+const JOB_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours after completion
 const JOB_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALLOWED_MEDIA_HOST = "media.flowmusic.app";
 
@@ -83,7 +85,7 @@ function loadJobsFromDisk(): void {
       try {
         const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Mp3ExportJob;
         if (!parsed?.id || parsed.id !== entry) continue;
-        if (now - parsed.createdAt > JOB_TTL_MS) {
+        if (now - (parsed.completedAt ?? parsed.createdAt) > JOB_TTL_MS) {
           fs.rmSync(dir, { recursive: true, force: true });
           continue;
         }
@@ -189,7 +191,8 @@ function cleanupJobFiles(job: Mp3ExportJob): void {
 setInterval(() => {
   const now = Date.now();
   for (const [id, job] of jobs.entries()) {
-    if (now - job.createdAt > JOB_TTL_MS && (job.status === "ready" || job.status === "error")) {
+    const refTime = job.completedAt ?? job.createdAt;
+    if (now - refTime > JOB_TTL_MS && (job.status === "ready" || job.status === "error")) {
       cleanupJobFiles(job);
       jobs.delete(id);
     }
@@ -450,7 +453,7 @@ function runFfmpegEncode(
   job: Mp3ExportJob
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
+    const proc = spawn(getFfmpegPath(), args, { stdio: ["ignore", "ignore", "pipe"] });
     let stderrTail = "";
     let lastPersistAt = 0;
 
@@ -800,7 +803,8 @@ export function startMp3ExportJob(options: {
       job.sizeBytes = stat.size;
       job.status = "ready";
       job.progress = 100;
-      job.message = `Ready (${(stat.size / (1024 * 1024)).toFixed(1)} MB · 320 kbps CBR)`;
+      job.completedAt = Date.now();
+      job.message = `Ready (${(stat.size / (1024 * 1024)).toFixed(1)} MB · 320 kbps CBR · kept 2h)`;
       persistJobMeta(job);
 
       for (const f of localFiles) {
@@ -809,6 +813,7 @@ export function startMp3ExportJob(options: {
     } catch (err: any) {
       cleanupJobFiles(job);
       job.status = "error";
+      job.completedAt = Date.now();
       job.error = err?.message || "Failed to encode MP3 320 kbps set.";
       job.message = job.error ?? "Encoding failed.";
       persistJobMeta(job);
@@ -857,7 +862,7 @@ export async function transcodeRecordingToMp3(options: {
   );
 
   await new Promise<void>((resolve, reject) => {
-    const proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
+    const proc = spawn(getFfmpegPath(), args, { stdio: ["ignore", "ignore", "pipe"] });
     let errTail = "";
     proc.stderr.on("data", (c: Buffer) => {
       errTail = (errTail + c.toString()).slice(-1000);

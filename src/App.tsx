@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertCircle,
   CheckCircle2,
   ChevronDown,
@@ -8,10 +9,12 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FolderPlus,
   Link2,
   ListOrdered,
   Loader2,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -55,6 +58,11 @@ import {
   type DriveFile,
 } from "./utils/googleDrive";
 import {
+  ExportExpiredError,
+  fetchMp3BlobInChunks,
+  triggerBlobDownload,
+} from "./utils/chunkedDownload";
+import {
   pullStudioSnapshotFromDrive,
   pushStudioSnapshotToDrive,
 } from "./utils/driveSync";
@@ -67,7 +75,15 @@ import {
 } from "./utils/exportSetOrder";
 import { getHarmonicMatch, parseCamelotKey } from "./utils/camelot";
 import { sortTracksHarmonically } from "./utils/harmonicSort";
+import { batchAnalyzeTracks, type BatchAnalyzeProgress } from "./utils/batchAnalyze";
 import {
+  getCachedPlaylists,
+  removeCachedPlaylist,
+  setCachedPlaylist,
+  setCachedPlaylists,
+} from "./utils/playlistCache";
+import {
+  loadAllAnalyzedMeta,
   loadAllHotCues,
   loadAllMixPoints,
   loadAllTrackUserMeta,
@@ -76,6 +92,7 @@ import {
   loadSavedSets,
   loadTransitionOverrides,
   PRESET_TRACK_TAGS,
+  saveAllAnalyzedMeta,
   saveAllHotCues,
   saveAllMixPoints,
   saveAllTrackUserMeta,
@@ -84,6 +101,7 @@ import {
   saveSavedSets,
   saveTransitionOverrides,
   transitionPairKey,
+  type AnalyzedTrackMeta,
   type CustomCrate,
   type DriveCrateTrackRef,
   type HotCue,
@@ -111,6 +129,8 @@ interface Mp3JobState {
   filename: string;
   sizeBytes?: number;
   wantCue?: boolean;
+  wantDriveSave?: boolean;
+  driveSaveStatus?: "idle" | "saving" | "saved" | "error";
   error?: string;
 }
 
@@ -222,6 +242,12 @@ export default function App() {
   const [driveCrateTracks, setDriveCrateTracks] = useState<DriveCrateTrackRef[]>(
     () => loadDriveCrateTracks()
   );
+  const [analyzedMeta, setAnalyzedMeta] = useState<Record<string, AnalyzedTrackMeta>>(
+    () => loadAllAnalyzedMeta()
+  );
+  const [batchAnalyzeProgress, setBatchAnalyzeProgress] = useState<BatchAnalyzeProgress | null>(null);
+  const batchAnalyzeAbortRef = useRef<AbortController | null>(null);
+
   const [transitionEditorTarget, setTransitionEditorTarget] = useState<{
     title: string;
     tracks: FlowTrack[];
@@ -235,6 +261,9 @@ export default function App() {
   // Custom crate modal & export studio modal
   const [showCreateCrate, setShowCreateCrate] = useState(false);
   const [newCrateName, setNewCrateName] = useState("");
+  const [editingCrate, setEditingCrate] = useState<CustomCrate | null>(null);
+  const [editingCrateName, setEditingCrateName] = useState("");
+  const [editingCrateDesc, setEditingCrateDesc] = useState("");
   const [exportModalTarget, setExportModalTarget] = useState<{ playlist: FlowPlaylist; tracks: FlowTrack[] } | null>(null);
 
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -261,6 +290,8 @@ export default function App() {
   // MP3 320 kbps export job state
   const [mp3Job, setMp3Job] = useState<Mp3JobState | null>(null);
   const [savingMp3ToDrive, setSavingMp3ToDrive] = useState(false);
+  const [downloadingMp3Progress, setDownloadingMp3Progress] = useState<string | null>(null);
+  const downloadingMp3Ref = useRef(false);
   const triggeredDownloadJobRef = useRef<string | null>(null);
 
   // Google Drive Auth state (in-memory token only)
@@ -268,8 +299,15 @@ export default function App() {
   const [needsAuth, setNeedsAuth] = useState(true);
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
+  const googleAccessTokenRef = useRef<string | null>(null);
+  const needsAuthRef = useRef(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    googleAccessTokenRef.current = googleAccessToken;
+    needsAuthRef.current = needsAuth;
+  }, [googleAccessToken, needsAuth]);
 
   const [queue, setQueue] = useState<FlowTrack[]>([]);
   const [currentTrack, setCurrentTrack] = useState<FlowTrack | null>(null);
@@ -348,6 +386,83 @@ export default function App() {
     setAuthNotice(message || "Your Google Drive session expired. Please sign in again.");
   }, []);
 
+  const handleDownloadExportedMp3 = useCallback(
+    async (job: Mp3JobState, opts?: { autoUploadToDrive?: boolean }) => {
+      if (downloadingMp3Ref.current) return;
+      downloadingMp3Ref.current = true;
+      setDownloadingMp3Progress("0%");
+      const shouldAutoUpload = Boolean(
+        opts?.autoUploadToDrive && googleAccessTokenRef.current && !needsAuthRef.current
+      );
+      if (shouldAutoUpload) {
+        setMp3Job((prev) =>
+          prev && prev.jobId === job.jobId ? { ...prev, driveSaveStatus: "saving" } : prev
+        );
+      }
+      try {
+        const { blob } = await fetchMp3BlobInChunks(
+          job.jobId,
+          job.sizeBytes,
+          (loaded, total) => {
+            const pct = Math.min(100, Math.round((loaded / Math.max(1, total)) * 100));
+            setDownloadingMp3Progress(`${pct}%`);
+          }
+        );
+        triggerBlobDownload(blob, job.filename);
+        showNotice(`Downloaded "${job.filename}".`);
+
+        if (shouldAutoUpload && googleAccessTokenRef.current) {
+          setSavingMp3ToDrive(true);
+          try {
+            const folder = await ensureFlowStudioFolder(googleAccessTokenRef.current);
+            await uploadFileToDrive({
+              accessToken: googleAccessTokenRef.current,
+              blob,
+              name: job.filename,
+              mimeType: "audio/mpeg",
+              folderId: folder.id,
+              description: "Auto-saved 320 kbps DJ mix from Flow Studio",
+            });
+            setMp3Job((prev) =>
+              prev && prev.jobId === job.jobId ? { ...prev, driveSaveStatus: "saved" } : prev
+            );
+            showNotice(`Saved "${job.filename}" to Google Drive / Flow Studio.`);
+          } catch (driveErr: unknown) {
+            setMp3Job((prev) =>
+              prev && prev.jobId === job.jobId ? { ...prev, driveSaveStatus: "error" } : prev
+            );
+            if (driveErr instanceof DriveApiError && driveErr.status === 401) {
+              handleGoogleAuthExpired(driveErr.message);
+            } else {
+              showNotice(
+                driveErr instanceof Error
+                  ? `Drive auto-save failed: ${driveErr.message}`
+                  : "Could not auto-save MP3 to Google Drive."
+              );
+            }
+          } finally {
+            setSavingMp3ToDrive(false);
+          }
+        }
+      } catch (err: unknown) {
+        if (err instanceof ExportExpiredError) {
+          setMp3Job((prev) =>
+            prev && prev.jobId === job.jobId
+              ? { ...prev, status: "error", error: err.message, message: err.message }
+              : prev
+          );
+          showNotice(err.message);
+          return;
+        }
+        showNotice(err instanceof Error ? err.message : "Could not download MP3.");
+      } finally {
+        downloadingMp3Ref.current = false;
+        setDownloadingMp3Progress(null);
+      }
+    },
+    [handleGoogleAuthExpired, showNotice]
+  );
+
   const handleSaveMp3ToDrive = useCallback(
     async (job: Mp3JobState) => {
       if (!googleAccessToken || needsAuth) {
@@ -356,10 +471,11 @@ export default function App() {
         return;
       }
       setSavingMp3ToDrive(true);
+      setMp3Job((prev) =>
+        prev && prev.jobId === job.jobId ? { ...prev, driveSaveStatus: "saving" } : prev
+      );
       try {
-        const res = await fetch(`/api/export/mp3/${encodeURIComponent(job.jobId)}/download`);
-        if (!res.ok) throw new Error("Exported MP3 is no longer available on the server.");
-        const blob = await res.blob();
+        const { blob } = await fetchMp3BlobInChunks(job.jobId, job.sizeBytes);
         const folder = await ensureFlowStudioFolder(googleAccessToken);
         await uploadFileToDrive({
           accessToken: googleAccessToken,
@@ -369,8 +485,20 @@ export default function App() {
           folderId: folder.id,
           description: "Exported 320 kbps DJ mix from Flow Studio",
         });
+        setMp3Job((prev) =>
+          prev && prev.jobId === job.jobId ? { ...prev, driveSaveStatus: "saved" } : prev
+        );
         showNotice(`Saved "${job.filename}" to Google Drive / Flow Studio.`);
       } catch (err: unknown) {
+        if (err instanceof ExportExpiredError) {
+          setMp3Job((prev) =>
+            prev && prev.jobId === job.jobId
+              ? { ...prev, status: "error", error: err.message, message: err.message }
+              : prev
+          );
+          showNotice(err.message);
+          return;
+        }
         if (err instanceof DriveApiError && err.status === 401) {
           handleGoogleAuthExpired(err.message);
           setActiveTab("drive");
@@ -393,14 +521,32 @@ export default function App() {
     return data as FlowPlaylist;
   }, []);
 
-  // Load both pasted playlists + any user-saved custom playlists on mount
+  // Load playlists with stale-while-revalidate caching so large libraries appear instantly
   useEffect(() => {
     let active = true;
     const customIds = loadCustomIds().filter((id) => !DEFAULT_PLAYLIST_IDS.includes(id));
     const allIds = [...DEFAULT_PLAYLIST_IDS, ...customIds];
 
+    const cached = getCachedPlaylists(allIds);
+    const hasCached = cached.length > 0;
+    if (hasCached) {
+      const enrichedCached = inheritSharedMusicalKeys(cached);
+      setPlaylists(enrichedCached);
+      const primary = enrichedCached[0];
+      setSelectedPlaylistId(primary.id);
+      const ordered =
+        primary.id === ORDEN_LIVE_PLAYLIST_ID
+          ? [...primary.tracks]
+          : [...primary.tracks].sort((a, b) => (a.orderNumber ?? 999) - (b.orderNumber ?? 999));
+      setQueue(ordered);
+      setCurrentTrack(ordered[0] ?? null);
+      setDeckATrack(ordered[0] ?? null);
+      setDeckBTrack(ordered[1] ?? ordered[0] ?? null);
+      setLoadingInitial(false);
+    }
+
     (async () => {
-      setLoadingInitial(true);
+      if (!hasCached) setLoadingInitial(true);
       setLoadError(null);
       const settled = await Promise.allSettled(allIds.map((id) => fetchPlaylistById(id)));
       if (!active) return;
@@ -415,20 +561,23 @@ export default function App() {
         }
       }
 
-      const enriched = inheritSharedMusicalKeys(loaded);
-      setPlaylists(enriched);
-      if (enriched.length > 0) {
-        const primary = enriched[0];
-        setSelectedPlaylistId(primary.id);
-        const ordered =
-          primary.id === ORDEN_LIVE_PLAYLIST_ID
-            ? [...primary.tracks]
-            : [...primary.tracks].sort((a, b) => (a.orderNumber ?? 999) - (b.orderNumber ?? 999));
-        setQueue(ordered);
-        setCurrentTrack(ordered[0] ?? null);
-        setDeckATrack(ordered[0] ?? null);
-        setDeckBTrack(ordered[1] ?? ordered[0] ?? null);
-      } else if (errors.length > 0) {
+      if (loaded.length > 0) {
+        setCachedPlaylists(loaded);
+        const enriched = inheritSharedMusicalKeys(loaded);
+        setPlaylists(enriched);
+        if (!hasCached) {
+          const primary = enriched[0];
+          setSelectedPlaylistId(primary.id);
+          const ordered =
+            primary.id === ORDEN_LIVE_PLAYLIST_ID
+              ? [...primary.tracks]
+              : [...primary.tracks].sort((a, b) => (a.orderNumber ?? 999) - (b.orderNumber ?? 999));
+          setQueue(ordered);
+          setCurrentTrack(ordered[0] ?? null);
+          setDeckATrack(ordered[0] ?? null);
+          setDeckBTrack(ordered[1] ?? ordered[0] ?? null);
+        }
+      } else if (!hasCached && errors.length > 0) {
         setLoadError(errors[0]);
       }
       setLoadingInitial(false);
@@ -439,16 +588,39 @@ export default function App() {
     };
   }, [fetchPlaylistById]);
 
-  // All unique tracks across loaded Flow Music playlists
+  // Apply persisted BPM / Camelot key / duration analysis onto loaded playlists cleanly
+  const hydratedPlaylists = useMemo<FlowPlaylist[]>(() => {
+    return playlists.map((pl) => {
+      let changed = false;
+      const tracks = pl.tracks.map((t) => {
+        const a = analyzedMeta[t.id];
+        if (!a) return t;
+        const nextBpm = t.bpm ?? a.bpm ?? null;
+        const nextKey = t.musicalKey ?? a.musicalKey ?? null;
+        const nextDur = t.durationSec > 0 ? t.durationSec : (a.durationSec ?? 0);
+        if (nextBpm === t.bpm && nextKey === t.musicalKey && nextDur === t.durationSec) {
+          return t;
+        }
+        changed = true;
+        return { ...t, bpm: nextBpm, musicalKey: nextKey, durationSec: nextDur };
+      });
+      if (!changed) return pl;
+      const bpms = tracks.map((t) => t.bpm).filter((b): b is number => b !== null);
+      const avgBpm = bpms.length > 0 ? Math.round(bpms.reduce((x, y) => x + y, 0) / bpms.length) : pl.avgBpm;
+      return { ...pl, tracks, avgBpm };
+    });
+  }, [analyzedMeta, playlists]);
+
+  // All unique tracks across loaded Flow Music playlists (enriched with analyzed metadata)
   const allUniqueTracks = useMemo(() => {
     const map = new Map<string, FlowTrack>();
-    for (const pl of playlists) {
+    for (const pl of hydratedPlaylists) {
       for (const t of pl.tracks) {
         if (!map.has(t.id)) map.set(t.id, t);
       }
     }
     return [...map.values()].sort((a, b) => (a.orderNumber ?? 999) - (b.orderNumber ?? 999));
-  }, [playlists]);
+  }, [hydratedPlaylists]);
 
   // Combine Flow Music playlists with user-created local crates
   const cratePlaylists = useMemo<FlowPlaylist[]>(() => {
@@ -488,28 +660,32 @@ export default function App() {
 
   const driveLibraryPlaylist = useMemo<FlowPlaylist | null>(() => {
     if (driveCrateTracks.length === 0) return null;
-    const tracks: FlowTrack[] = driveCrateTracks.map((d) => ({
-      id: `gdrive-${d.driveFileId}`,
-      orderNumber: null,
-      title: d.name.replace(/\.[^.]+$/, "") || d.name,
-      artist: "Google Drive",
-      durationSec: 0,
-      duration: "—",
-      bpm: d.bpm ?? null,
-      musicalKey: d.musicalKey ?? null,
-      genre: "Drive Audio",
-      description: `Google Drive audio (${d.name})`,
-      soundPrompt: null,
-      audioUrl: driveBlobCacheRef.current.get(d.driveFileId) ?? null,
-      wavUrl: d.mimeType.includes("wav") ? driveBlobCacheRef.current.get(d.driveFileId) ?? null : null,
-      imageUrl: null,
-      playCount: 0,
-      favoriteCount: 0,
-      createdAt: d.modifiedTime ?? null,
-      opType: null,
-      flowUrl: d.webViewLink || "https://drive.google.com",
-      hasVocals: false,
-    }));
+    const tracks: FlowTrack[] = driveCrateTracks.map((d) => {
+      const id = `gdrive-${d.driveFileId}`;
+      const a = analyzedMeta[id];
+      return {
+        id,
+        orderNumber: null,
+        title: d.name.replace(/\.[^.]+$/, "") || d.name,
+        artist: "Google Drive",
+        durationSec: a?.durationSec ?? 0,
+        duration: "—",
+        bpm: d.bpm ?? a?.bpm ?? null,
+        musicalKey: d.musicalKey ?? a?.musicalKey ?? null,
+        genre: "Drive Audio",
+        description: `Google Drive audio (${d.name})`,
+        soundPrompt: null,
+        audioUrl: driveBlobCacheRef.current.get(d.driveFileId) ?? null,
+        wavUrl: d.mimeType.includes("wav") ? driveBlobCacheRef.current.get(d.driveFileId) ?? null : null,
+        imageUrl: null,
+        playCount: 0,
+        favoriteCount: 0,
+        createdAt: d.modifiedTime ?? null,
+        opType: null,
+        flowUrl: d.webViewLink || "https://drive.google.com",
+        hasVocals: false,
+      };
+    });
     return {
       id: "gdrive-library-crate",
       name: "Google Drive Crate",
@@ -518,21 +694,21 @@ export default function App() {
       privacy: "local",
       createdAt: null,
       numSongs: tracks.length,
-      totalDurationSec: 0,
+      totalDurationSec: tracks.reduce((sum, t) => sum + (t.durationSec || 0), 0),
       avgBpm: null,
       previewImageUrls: [],
       sourceUrl: "https://drive.google.com",
       tracks,
     };
-  }, [driveCrateTracks]);
+  }, [analyzedMeta, driveCrateTracks]);
 
   const combinedPlaylists = useMemo(
     () => [
-      ...playlists,
+      ...hydratedPlaylists,
       ...(driveLibraryPlaylist ? [driveLibraryPlaylist] : []),
       ...cratePlaylists,
     ],
-    [playlists, driveLibraryPlaylist, cratePlaylists]
+    [hydratedPlaylists, driveLibraryPlaylist, cratePlaylists]
   );
 
   const selectedPlaylist = useMemo(
@@ -726,6 +902,7 @@ export default function App() {
     }
     const jobId = mp3Job.jobId;
     const wantCue = Boolean(mp3Job.wantCue);
+    const wantDriveSave = Boolean(mp3Job.wantDriveSave);
     let cancelled = false;
 
     const timer = window.setInterval(async () => {
@@ -749,19 +926,14 @@ export default function App() {
           filename: data.filename,
           sizeBytes: data.sizeBytes,
           wantCue,
+          wantDriveSave,
+          driveSaveStatus: "idle",
           error: data.error,
         };
         setMp3Job(next);
 
         if (next.status === "ready" && triggeredDownloadJobRef.current !== jobId) {
           triggeredDownloadJobRef.current = jobId;
-          const a = document.createElement("a");
-          a.href = `/api/export/mp3/${encodeURIComponent(jobId)}/download`;
-          a.download = next.filename;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-
           if (wantCue) {
             window.setTimeout(() => {
               const cueLink = document.createElement("a");
@@ -772,8 +944,12 @@ export default function App() {
               document.body.removeChild(cueLink);
             }, 350);
           }
-
-          showNotice(`MP3 320 kbps ready: ${next.filename}`);
+          showNotice(
+            wantDriveSave && googleAccessTokenRef.current && !needsAuthRef.current
+              ? `MP3 320 kbps ready: ${next.filename} — downloading & saving to Drive...`
+              : `MP3 320 kbps ready: ${next.filename} — downloading...`
+          );
+          void handleDownloadExportedMp3(next, { autoUploadToDrive: wantDriveSave });
         }
       } catch {
         // Keep polling on transient network blip
@@ -784,7 +960,14 @@ export default function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [mp3Job?.jobId, mp3Job?.status, mp3Job?.wantCue, showNotice]);
+  }, [
+    handleDownloadExportedMp3,
+    mp3Job?.jobId,
+    mp3Job?.status,
+    mp3Job?.wantCue,
+    mp3Job?.wantDriveSave,
+    showNotice,
+  ]);
 
   const ensureAnalyser = () => {
     const audio = audioRef.current;
@@ -984,6 +1167,7 @@ export default function App() {
     setRefreshingId(id);
     try {
       const updated = await fetchPlaylistById(id, true);
+      setCachedPlaylist(updated);
       setPlaylists((prev) =>
         inheritSharedMusicalKeys(prev.map((p) => (p.id === id ? updated : p)))
       );
@@ -1009,6 +1193,7 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || "Could not import playlist.");
       const imported = data as FlowPlaylist;
+      setCachedPlaylist(imported);
 
       setPlaylists((prev) => {
         const exists = prev.some((p) => p.id === imported.id);
@@ -1035,6 +1220,7 @@ export default function App() {
 
   const handleRemovePlaylist = (id: string) => {
     if (DEFAULT_PLAYLIST_IDS.includes(id)) return;
+    removeCachedPlaylist(id);
     setPlaylists((prev) => prev.filter((p) => p.id !== id));
     const nextCustom = loadCustomIds().filter((x) => x !== id);
     localStorage.setItem(CUSTOM_IDS_KEY, JSON.stringify(nextCustom));
@@ -1162,6 +1348,14 @@ export default function App() {
     });
   }, []);
 
+  const handleUpdateSet = useCallback((updated: SavedSet) => {
+    setSavedSets((prev) => {
+      const next = prev.map((s) => (s.id === updated.id ? updated : s));
+      saveSavedSets(next);
+      return next;
+    });
+  }, []);
+
   const handleDeleteSet = useCallback((id: string) => {
     setSavedSets((prev) => {
       const next = prev.filter((s) => s.id !== id);
@@ -1169,6 +1363,137 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const handleCreateCrateFromTracks = useCallback(
+    (name: string, trackIds: string[]) => {
+      const cleanName = name.trim() || "Saved Set Crate";
+      const crate: CustomCrate = {
+        id: `crate-${Date.now()}`,
+        name: cleanName,
+        description: `Created from "${cleanName}" (${trackIds.length} tracks).`,
+        trackIds: [...new Set(trackIds)],
+        createdAt: new Date().toISOString().slice(0, 10),
+      };
+      setCustomCrates((prev) => {
+        const next = [...prev, crate];
+        saveCustomCrates(next);
+        return next;
+      });
+      showNotice(`Saved crate "${cleanName}" (${crate.trackIds.length} tracks).`);
+    },
+    [showNotice]
+  );
+
+  const handleSaveCrateEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCrate) return;
+    const nextName = editingCrateName.trim();
+    if (!nextName) return;
+    setCustomCrates((prev) => {
+      const next = prev.map((c) =>
+        c.id === editingCrate.id
+          ? { ...c, name: nextName, description: editingCrateDesc.trim() }
+          : c
+      );
+      saveCustomCrates(next);
+      return next;
+    });
+    setEditingCrate(null);
+    showNotice(`Updated crate "${nextName}".`);
+  };
+
+  const handleDuplicateCrate = (crate: CustomCrate) => {
+    const copy: CustomCrate = {
+      ...crate,
+      id: `crate-${Date.now()}`,
+      name: `${crate.name} (Copy)`,
+      trackIds: [...crate.trackIds],
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setCustomCrates((prev) => {
+      const next = [...prev, copy];
+      saveCustomCrates(next);
+      return next;
+    });
+    setSelectedPlaylistId(copy.id);
+    showNotice(`Duplicated "${crate.name}".`);
+  };
+
+  const handleCancelBatchAnalyze = useCallback(() => {
+    batchAnalyzeAbortRef.current?.abort();
+    batchAnalyzeAbortRef.current = null;
+    setBatchAnalyzeProgress(null);
+    showNotice("Batch analysis canceled.");
+  }, [showNotice]);
+
+  const handleBatchAnalyzeTracks = useCallback(
+    async (tracksToAnalyze: FlowTrack[]) => {
+      const eligible = tracksToAnalyze.filter((t) => Boolean(t.audioUrl));
+      if (eligible.length === 0) {
+        showNotice("No playable tracks available to analyze.");
+        return;
+      }
+      if (batchAnalyzeAbortRef.current) {
+        showNotice("Analysis is already running.");
+        return;
+      }
+
+      const controller = new AbortController();
+      batchAnalyzeAbortRef.current = controller;
+      setBatchAnalyzeProgress({
+        total: eligible.length,
+        done: 0,
+        updated: 0,
+        failed: 0,
+        currentTitle: eligible[0].title,
+      });
+
+      try {
+        const summary = await batchAnalyzeTracks({
+          tracks: eligible,
+          concurrency: 2,
+          signal: controller.signal,
+          onResult: (trackId, meta) => {
+            setAnalyzedMeta((prev) => {
+              const next = { ...prev, [trackId]: meta };
+              saveAllAnalyzedMeta(next);
+              return next;
+            });
+            if (typeof meta.mixInSec === "number" || typeof meta.mixOutSec === "number") {
+              setMixPointsMap((prev) => {
+                if (prev[trackId]) return prev;
+                const next = {
+                  ...prev,
+                  [trackId]: { mixInSec: meta.mixInSec, mixOutSec: meta.mixOutSec },
+                };
+                saveAllMixPoints(next);
+                return next;
+              });
+            }
+          },
+          onProgress: (prog) => {
+            if (!controller.signal.aborted) {
+              setBatchAnalyzeProgress({ ...prog });
+            }
+          },
+        });
+
+        if (!controller.signal.aborted) {
+          showNotice(
+            summary.failed > 0
+              ? `Analyzed ${summary.updated}/${summary.total} tracks (${summary.failed} skipped due to stream restrictions).`
+              : `Analyzed BPM, Camelot key & energy for ${summary.updated} tracks.`
+          );
+        }
+      } finally {
+        if (batchAnalyzeAbortRef.current === controller) {
+          batchAnalyzeAbortRef.current = null;
+        }
+        setBatchAnalyzeProgress(null);
+      }
+    },
+    [showNotice]
+  );
 
   const handleExportMp3WithOptions = useCallback(
     async (playlist: FlowPlaylist, tracks: FlowTrack[], options: Mp3ExportOptions) => {
@@ -1237,6 +1562,8 @@ export default function App() {
           message: data.message || "Preparing audio...",
           filename: data.filename,
           wantCue: options.alsoDownloadCue,
+          wantDriveSave: options.autoSaveToDrive,
+          driveSaveStatus: "idle",
         });
       } catch (err: any) {
         showNotice(err?.message || "Could not start MP3 320 kbps export.");
@@ -1343,9 +1670,10 @@ export default function App() {
         mixPointsMap,
         transitionOverrides,
         driveCrateTracks,
+        analyzedMeta,
       });
       setLastCloudSyncAt(updatedAt);
-      showNotice("Synced crates, sets, Hot Cues, mix points & notes to Google Drive.");
+      showNotice("Synced crates, sets, analysis, Hot Cues, mix points & notes to Google Drive.");
     } catch (err: unknown) {
       if (err instanceof DriveApiError && err.status === 401) {
         handleGoogleAuthExpired(err.message);
@@ -1356,6 +1684,7 @@ export default function App() {
       setSyncingCloud(false);
     }
   }, [
+    analyzedMeta,
     customCrates,
     driveCrateTracks,
     googleAccessToken,
@@ -1396,6 +1725,10 @@ export default function App() {
       saveTransitionOverrides(snap.transitionOverrides ?? {});
       setDriveCrateTracks(snap.driveCrateTracks ?? []);
       saveDriveCrateTracks(snap.driveCrateTracks ?? []);
+      if (snap.analyzedMeta) {
+        setAnalyzedMeta(snap.analyzedMeta);
+        saveAllAnalyzedMeta(snap.analyzedMeta);
+      }
       setLastCloudSyncAt(snap.updatedAt);
       showNotice("Restored studio data from Google Drive.");
     } catch (err: unknown) {
@@ -1466,7 +1799,7 @@ export default function App() {
       )}
 
       {/* Top Bar Contract: [Brand] — [Nav Links] — [1 Primary Action] */}
-      <header className="sticky top-0 z-40 h-16 border-b border-white/[0.08] bg-[#0b0b0d]/90 backdrop-blur-md px-6 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-40 h-16 border-b border-white/[0.08] bg-[#0b0b0d]/98 backdrop-blur-md px-6 flex items-center justify-between gap-8">
         <button
           onClick={() => setActiveTab("playlists")}
           className="text-base font-bold tracking-tight text-zinc-100 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 rounded"
@@ -1603,17 +1936,53 @@ export default function App() {
                       </div>
                     </div>
                     {!isDefault && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (isLocalCrate) handleDeleteCrate(pl.id);
-                          else handleRemovePlaylist(pl.id);
-                        }}
-                        title={isLocalCrate ? "Delete crate" : "Remove playlist"}
-                        className="p-1.5 text-zinc-500 hover:text-red-400 transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {isLocalCrate && pl.id !== "gdrive-library-crate" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const target = customCrates.find((c) => c.id === pl.id);
+                                if (target) {
+                                  setEditingCrate(target);
+                                  setEditingCrateName(target.name);
+                                  setEditingCrateDesc(target.description || "");
+                                }
+                              }}
+                              title="Edit crate"
+                              aria-label={`Edit ${pl.name}`}
+                              className="p-1 text-zinc-500 hover:text-zinc-200 transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const target = customCrates.find((c) => c.id === pl.id);
+                                if (target) handleDuplicateCrate(target);
+                              }}
+                              title="Duplicate crate"
+                              aria-label={`Duplicate ${pl.name}`}
+                              className="p-1 text-zinc-500 hover:text-zinc-200 transition-colors"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isLocalCrate) handleDeleteCrate(pl.id);
+                            else handleRemovePlaylist(pl.id);
+                          }}
+                          title={isLocalCrate ? "Delete crate" : "Remove playlist"}
+                          className="p-1 text-zinc-500 hover:text-red-400 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     )}
                   </div>
                 );
@@ -1696,6 +2065,48 @@ export default function App() {
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === selectedPlaylist.id ? "animate-spin" : ""}`} />
                       Sync
+                    </button>
+                  )}
+
+                  {(() => {
+                    const missing = selectedPlaylist.tracks.filter(
+                      (tr) => tr.audioUrl && (!tr.bpm || !tr.musicalKey)
+                    );
+                    if (missing.length === 0 && !batchAnalyzeProgress) return null;
+                    return (
+                      <button
+                        type="button"
+                        disabled={Boolean(batchAnalyzeProgress)}
+                        onClick={() => handleBatchAnalyzeTracks(missing)}
+                        className="px-3.5 py-2.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 transition-colors text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+                      >
+                        {batchAnalyzeProgress ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Activity className="w-3.5 h-3.5" />
+                        )}
+                        {batchAnalyzeProgress
+                          ? `${batchAnalyzeProgress.done}/${batchAnalyzeProgress.total}`
+                          : lang === "es"
+                            ? `Analizar (${missing.length})`
+                            : `Analyze (${missing.length})`}
+                      </button>
+                    );
+                  })()}
+
+                  {visibleTracks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCreateCrateFromTracks(
+                          `${selectedPlaylist.name} Crate`,
+                          visibleTracks.map((tr) => tr.id)
+                        )
+                      }
+                      className="px-3.5 py-2.5 rounded-lg border border-white/15 text-zinc-200 hover:bg-white/5 transition-colors text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      {lang === "es" ? "Guardar Crate" : "Save as Crate"}
                     </button>
                   )}
 
@@ -2320,9 +2731,16 @@ export default function App() {
             trackNotes={trackNotes}
             userMeta={userMeta}
             hotCuesMap={hotCuesMap}
+            mixPointsMap={mixPointsMap}
+            transitionOverrides={transitionOverrides}
             savedSets={savedSets}
             onSaveSet={handleSaveSet}
+            onUpdateSet={handleUpdateSet}
             onDeleteSet={handleDeleteSet}
+            onCreateCrateFromSet={handleCreateCrateFromTracks}
+            batchAnalyzeProgress={batchAnalyzeProgress}
+            onBatchAnalyzeTracks={handleBatchAnalyzeTracks}
+            onCancelBatchAnalyze={handleCancelBatchAnalyze}
             onPlayTrack={playTrack}
             onSendToDeckB={(t) => handleSendToDeck(t, "B")}
             onOpenMp3Export={(pl, tracks) => setExportModalTarget({ playlist: pl, tracks })}
@@ -2449,11 +2867,70 @@ export default function App() {
         />
       )}
 
+      {/* Edit Custom Crate Modal */}
+      {editingCrate && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEditingCrate(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl border border-white/10 bg-[#131317] p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-zinc-100">Edit Crate</h2>
+              <button
+                type="button"
+                onClick={() => setEditingCrate(null)}
+                className="p-1 text-zinc-500 hover:text-zinc-200"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCrateEdit} className="space-y-3">
+              <input
+                type="text"
+                autoFocus
+                required
+                value={editingCrateName}
+                onChange={(e) => setEditingCrateName(e.target.value)}
+                placeholder="Crate name"
+                className="w-full rounded-lg border border-white/15 bg-[#0b0b0d] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-300 focus:outline-none"
+              />
+              <textarea
+                rows={2}
+                value={editingCrateDesc}
+                onChange={(e) => setEditingCrateDesc(e.target.value)}
+                placeholder="Optional crate description..."
+                className="w-full rounded-lg border border-white/15 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-300 focus:outline-none"
+              />
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditingCrate(null)}
+                  className="px-3 py-2 text-xs text-zinc-400 hover:text-zinc-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-zinc-100 text-zinc-950 text-xs font-semibold hover:bg-white"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* MP3 320 kbps Export Studio Modal */}
       {exportModalTarget && (
         <ExportStudioModal
           playlist={exportModalTarget.playlist}
           tracks={exportModalTarget.tracks}
+          isDriveConnected={Boolean(googleAccessToken && !needsAuth)}
           onClose={() => setExportModalTarget(null)}
           onStartExport={(opts) =>
             handleExportMp3WithOptions(exportModalTarget.playlist, exportModalTarget.tracks, opts)
@@ -2518,6 +2995,55 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Batch BPM / Key / Energy Analysis Progress Banner */}
+      {batchAnalyzeProgress && (
+        <div
+          role="status"
+          className="fixed bottom-24 left-5 z-50 w-72 rounded-xl border border-sky-500/30 bg-[#15151a]/95 backdrop-blur-xl p-3.5 shadow-2xl space-y-2"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-zinc-100">
+                  {lang === "es" ? "Analizando BPM y clave" : "Analyzing BPM & Key"}
+                </div>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  {batchAnalyzeProgress.currentTitle || "Preparing..."}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleCancelBatchAnalyze}
+              aria-label="Cancel batch analysis"
+              className="text-[11px] text-zinc-400 hover:text-zinc-100 px-1.5 py-0.5 rounded border border-white/10"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+            <div
+              className="h-full bg-sky-400 transition-all duration-300"
+              style={{
+                width: `${Math.max(
+                  4,
+                  Math.round(
+                    (batchAnalyzeProgress.done / Math.max(1, batchAnalyzeProgress.total)) * 100
+                  )
+                )}%`,
+              }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
+            <span>
+              {batchAnalyzeProgress.done}/{batchAnalyzeProgress.total} done
+            </span>
+            <span>{batchAnalyzeProgress.updated} updated</span>
           </div>
         </div>
       )}
@@ -2589,11 +3115,19 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
               <button
                 type="button"
-                disabled={savingMp3ToDrive}
+                disabled={savingMp3ToDrive || mp3Job.driveSaveStatus === "saving"}
                 onClick={() => handleSaveMp3ToDrive(mp3Job)}
-                className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px] font-medium hover:bg-amber-500/15 transition-colors disabled:opacity-50 whitespace-nowrap"
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors disabled:opacity-60 whitespace-nowrap ${
+                  mp3Job.driveSaveStatus === "saved"
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15"
+                }`}
               >
-                {savingMp3ToDrive ? "Saving..." : "Save to Drive"}
+                {savingMp3ToDrive || mp3Job.driveSaveStatus === "saving"
+                  ? "Saving to Drive..."
+                  : mp3Job.driveSaveStatus === "saved"
+                    ? "Saved to Drive ✓"
+                    : "Save to Drive"}
               </button>
               <a
                 href={`/api/export/mp3/${encodeURIComponent(mp3Job.jobId)}/cue`}
@@ -2602,14 +3136,19 @@ export default function App() {
               >
                 .CUE
               </a>
-              <a
-                href={`/api/export/mp3/${encodeURIComponent(mp3Job.jobId)}/download`}
-                download={mp3Job.filename}
-                className="px-3 py-1.5 rounded-lg bg-zinc-100 text-zinc-950 text-[11px] font-semibold hover:bg-white transition-colors flex items-center gap-1.5"
+              <button
+                type="button"
+                disabled={Boolean(downloadingMp3Progress)}
+                onClick={() => handleDownloadExportedMp3(mp3Job)}
+                className="px-3 py-1.5 rounded-lg bg-zinc-100 text-zinc-950 text-[11px] font-semibold hover:bg-white transition-colors flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
               >
-                <Download className="w-3 h-3" />
-                Download MP3
-              </a>
+                {downloadingMp3Progress ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Download className="w-3 h-3" />
+                )}
+                {downloadingMp3Progress ? `Saving ${downloadingMp3Progress}` : "Download MP3"}
+              </button>
             </div>
           )}
         </div>

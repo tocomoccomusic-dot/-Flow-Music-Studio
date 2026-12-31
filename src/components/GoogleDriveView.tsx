@@ -140,12 +140,14 @@ export function GoogleDriveView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const blobUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
   const currentFolderId = breadcrumbs[breadcrumbs.length - 1]?.id ?? null;
 
   useEffect(() => {
     const cache = blobUrlCacheRef.current;
     return () => {
+      fetchAbortRef.current?.abort();
       for (const url of cache.values()) {
         URL.revokeObjectURL(url);
       }
@@ -154,8 +156,16 @@ export function GoogleDriveView({
   }, []);
 
   const fetchFiles = useCallback(
-    async (opts?: { pageToken?: string | null; append?: boolean }) => {
+    async (opts?: { pageToken?: string | null; append?: boolean; bypassCache?: boolean }) => {
       if (!accessToken) return;
+      if (!opts?.append) {
+        fetchAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      if (!opts?.append) {
+        fetchAbortRef.current = controller;
+      }
+
       if (opts?.append) setLoadingMore(true);
       else setLoading(true);
       setError(null);
@@ -166,18 +176,24 @@ export function GoogleDriveView({
           search: activeSearch,
           filterMode,
           pageToken: opts?.pageToken ?? null,
+          bypassCache: opts?.bypassCache,
+          signal: controller.signal,
         });
+        if (controller.signal.aborted) return;
         setFiles((prev) => (opts?.append ? [...prev, ...res.files] : res.files));
         setNextPageToken(res.nextPageToken);
       } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
         if (err instanceof DriveApiError && err.status === 401) {
           onAuthExpired(err.message);
           return;
         }
         setError(err instanceof Error ? err.message : "Failed to load Google Drive files.");
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [accessToken, activeSearch, currentFolderId, filterMode, onAuthExpired]
@@ -187,6 +203,26 @@ export function GoogleDriveView({
     if (!accessToken || needsAuth) return;
     fetchFiles();
   }, [accessToken, needsAuth, fetchFiles]);
+
+  const handleJumpToFlowStudioFolder = async () => {
+    if (!accessToken) return;
+    try {
+      const folder = await ensureFlowStudioFolder(accessToken);
+      setActiveSearch("");
+      setSearchInput("");
+      setFilterMode("all");
+      setBreadcrumbs([
+        { id: null, name: "My Drive" },
+        { id: folder.id, name: folder.name },
+      ]);
+    } catch (err: unknown) {
+      if (err instanceof DriveApiError && err.status === 401) {
+        onAuthExpired(err.message);
+        return;
+      }
+      onNotice(err instanceof Error ? err.message : "Could not open Flow Studio folder.");
+    }
+  };
 
   const handleOpenFolder = (folder: DriveFile) => {
     setActiveSearch("");
@@ -561,7 +597,7 @@ export function GoogleDriveView({
           </button>
           <button
             type="button"
-            onClick={() => fetchFiles()}
+            onClick={() => fetchFiles({ bypassCache: true })}
             disabled={loading}
             aria-label="Refresh Drive files"
             className="p-2 rounded-lg border border-white/10 text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition-colors disabled:opacity-50"
@@ -579,27 +615,42 @@ export function GoogleDriveView({
         </div>
       </div>
 
-      {/* Breadcrumbs */}
+      {/* Breadcrumbs + quick jump to Flow Studio folder */}
       {!activeSearch && filterMode !== "audio" && filterMode !== "sets" && (
-        <nav aria-label="Folder navigation" className="flex flex-wrap items-center gap-1 text-xs text-zinc-400">
-          {breadcrumbs.map((crumb, idx) => {
-            const isLast = idx === breadcrumbs.length - 1;
-            return (
-              <div key={crumb.id ?? "root"} className="flex items-center gap-1">
-                {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />}
-                <button
-                  type="button"
-                  onClick={() => handleJumpCrumb(idx)}
-                  className={`px-1.5 py-0.5 rounded transition-colors ${
-                    isLast ? "text-zinc-100 font-medium" : "hover:text-zinc-200 hover:bg-white/5"
-                  }`}
-                >
-                  {crumb.name}
-                </button>
-              </div>
-            );
-          })}
-        </nav>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <nav aria-label="Folder navigation" className="flex flex-wrap items-center gap-1 text-xs text-zinc-400">
+            {breadcrumbs.map((crumb, idx) => {
+              const isLast = idx === breadcrumbs.length - 1;
+              return (
+                <div key={crumb.id ?? "root"} className="flex items-center gap-1">
+                  {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />}
+                  <button
+                    type="button"
+                    onClick={() => handleJumpCrumb(idx)}
+                    className={`px-1.5 py-0.5 rounded transition-colors ${
+                      isLast ? "text-zinc-100 font-medium" : "hover:text-zinc-200 hover:bg-white/5"
+                    }`}
+                  >
+                    {crumb.name}
+                  </button>
+                </div>
+              );
+            })}
+          </nav>
+          <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-500">
+            {!loading && files.length > 0 && <span>{files.length} items</span>}
+            {breadcrumbs[breadcrumbs.length - 1]?.name !== "Flow Studio" && (
+              <button
+                type="button"
+                onClick={handleJumpToFlowStudioFolder}
+                className="px-2 py-1 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15 transition-colors font-sans font-medium flex items-center gap-1"
+              >
+                <Folder className="w-3 h-3" />
+                Flow Studio
+              </button>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Filters & Search Toolbar */}

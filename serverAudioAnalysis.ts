@@ -1,4 +1,5 @@
 import { spawn } from "child_process";
+import { getFfmpegPath } from "./serverFfmpegBin.ts";
 
 export interface ServerTrackAnalysis {
   bpm: number;
@@ -17,7 +18,7 @@ export async function analyzeAudioFileOnServer(
 ): Promise<ServerTrackAnalysis> {
   const pcmBuffer = await new Promise<Buffer>((resolve, reject) => {
     const proc = spawn(
-      "ffmpeg",
+      getFfmpegPath(),
       ["-hide_banner", "-nostdin", "-i", filePath, "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "f32le", "-vn", "pipe:1"],
       { stdio: ["ignore", "pipe", "ignore"] }
     );

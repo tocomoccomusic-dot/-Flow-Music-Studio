@@ -76,6 +76,17 @@ async function driveFetch(
   return res;
 }
 
+const DRIVE_LIST_CACHE_TTL_MS = 45_000;
+const driveListCache = new Map<
+  string,
+  { cachedAt: number; data: { files: DriveFile[]; nextPageToken: string | null } }
+>();
+let cachedFlowFolder: { cachedAt: number; folder: DriveFile } | null = null;
+
+export function clearDriveListCache(): void {
+  driveListCache.clear();
+}
+
 export async function listDriveFiles(params: {
   accessToken: string;
   folderId?: string | null;
@@ -83,7 +94,25 @@ export async function listDriveFiles(params: {
   filterMode?: DriveFilterMode;
   pageSize?: number;
   pageToken?: string | null;
+  bypassCache?: boolean;
+  signal?: AbortSignal;
 }): Promise<{ files: DriveFile[]; nextPageToken: string | null }> {
+  const pageSize = params.pageSize ?? 100;
+  const cacheKey = JSON.stringify([
+    params.folderId ?? "root",
+    params.search?.trim() ?? "",
+    params.filterMode ?? "all",
+    pageSize,
+    params.pageToken ?? "",
+  ]);
+
+  if (!params.bypassCache && !params.pageToken) {
+    const cached = driveListCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < DRIVE_LIST_CACHE_TTL_MS) {
+      return cached.data;
+    }
+  }
+
   const clauses: string[] = ["trashed = false"];
   const trimmedSearch = params.search?.trim() ?? "";
 
@@ -109,7 +138,7 @@ export async function listDriveFiles(params: {
 
   const query = new URLSearchParams({
     q: clauses.join(" and "),
-    pageSize: String(params.pageSize ?? 50),
+    pageSize: String(pageSize),
     fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,iconLink,parents,description)",
     orderBy: "folder,modifiedTime desc",
     includeItemsFromAllDrives: "true",
@@ -119,12 +148,18 @@ export async function listDriveFiles(params: {
     query.set("pageToken", params.pageToken);
   }
 
-  const res = await driveFetch(`${DRIVE_API_BASE}/files?${query.toString()}`, params.accessToken);
+  const res = await driveFetch(`${DRIVE_API_BASE}/files?${query.toString()}`, params.accessToken, {
+    signal: params.signal,
+  });
   const data = (await res.json()) as { files?: DriveFile[]; nextPageToken?: string };
-  return {
+  const result = {
     files: Array.isArray(data.files) ? data.files : [],
     nextPageToken: data.nextPageToken ?? null,
   };
+  if (!params.pageToken) {
+    driveListCache.set(cacheKey, { cachedAt: Date.now(), data: result });
+  }
+  return result;
 }
 
 export async function createDriveFolder(
@@ -143,10 +178,14 @@ export async function createDriveFolder(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(metadata),
   });
+  clearDriveListCache();
   return (await res.json()) as DriveFile;
 }
 
 export async function ensureFlowStudioFolder(accessToken: string): Promise<DriveFile> {
+  if (cachedFlowFolder && Date.now() - cachedFlowFolder.cachedAt < 5 * 60_000) {
+    return cachedFlowFolder.folder;
+  }
   const q = new URLSearchParams({
     q: `mimeType = '${DRIVE_FOLDER_MIME}' and name = 'Flow Studio' and trashed = false`,
     pageSize: "1",
@@ -155,9 +194,12 @@ export async function ensureFlowStudioFolder(accessToken: string): Promise<Drive
   const res = await driveFetch(`${DRIVE_API_BASE}/files?${q.toString()}`, accessToken);
   const data = (await res.json()) as { files?: DriveFile[] };
   if (data.files && data.files.length > 0) {
+    cachedFlowFolder = { cachedAt: Date.now(), folder: data.files[0] };
     return data.files[0];
   }
-  return createDriveFolder(accessToken, "Flow Studio");
+  const created = await createDriveFolder(accessToken, "Flow Studio");
+  cachedFlowFolder = { cachedAt: Date.now(), folder: created };
+  return created;
 }
 
 export async function uploadFileToDrive(params: {
@@ -175,6 +217,39 @@ export async function uploadFileToDrive(params: {
   if (params.folderId) metadata.parents = [params.folderId];
   if (params.description) metadata.description = params.description;
 
+  if (params.blob.size > 5 * 1024 * 1024) {
+    const initRes = await driveFetch(
+      `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime,webViewLink,parents`,
+      params.accessToken,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Type": params.mimeType,
+          "X-Upload-Content-Length": String(params.blob.size),
+        },
+        body: JSON.stringify(metadata),
+      }
+    );
+    const uploadUrl = initRes.headers.get("Location");
+    if (!uploadUrl) {
+      throw new DriveApiError("Google Drive did not return a resumable upload session URL.", 502);
+    }
+    const putRes = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Type": params.mimeType,
+      },
+      body: params.blob,
+    });
+    if (!putRes.ok) {
+      const text = await putRes.text().catch(() => "");
+      throw new DriveApiError(text || `Resumable upload failed (${putRes.status}).`, putRes.status);
+    }
+    clearDriveListCache();
+    return (await putRes.json()) as DriveFile;
+  }
+
   const form = new FormData();
   form.append(
     "metadata",
@@ -190,6 +265,7 @@ export async function uploadFileToDrive(params: {
       body: form,
     }
   );
+  clearDriveListCache();
   return (await res.json()) as DriveFile;
 }
 
@@ -215,6 +291,7 @@ export async function renameDriveFile(
       body: JSON.stringify({ name: newName.trim() }),
     }
   );
+  clearDriveListCache();
   return (await res.json()) as DriveFile;
 }
 
@@ -222,4 +299,5 @@ export async function deleteDriveFile(accessToken: string, fileId: string): Prom
   await driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`, accessToken, {
     method: "DELETE",
   });
+  clearDriveListCache();
 }

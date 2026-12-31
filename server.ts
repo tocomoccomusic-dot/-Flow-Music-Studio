@@ -303,6 +303,57 @@ async function startServer() {
     }
   });
 
+  const isTransientGeminiError = (err: any): boolean => {
+    const status = err?.statusCode ?? err?.status ?? err?.data$?.httpMeta?.response?.status;
+    const msg = String(err?.message || err?.body || "").toLowerCase();
+    return (
+      status === 503 ||
+      status === 429 ||
+      status === 500 ||
+      msg.includes("503") ||
+      msg.includes("429") ||
+      msg.includes("service_unavailable") ||
+      msg.includes("high demand") ||
+      msg.includes("overloaded")
+    );
+  };
+
+  const cleanGeminiErrorMessage = (err: any, fallback: string): string => {
+    if (typeof err?.body === "string") {
+      try {
+        const parsed = JSON.parse(err.body);
+        if (parsed?.error?.message) return String(parsed.error.message);
+      } catch {
+        // Ignore parse error
+      }
+    }
+    return String(err?.message || fallback);
+  };
+
+  const runInteractionWithFallback = async (
+    params: Omit<Parameters<typeof ai.interactions.create>[0], "model">
+  ) => {
+    const candidates = ["gemini-helium", "gemini-3.5-flash-lite"] as const;
+    let lastError: unknown = null;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const model = candidates[i];
+      try {
+        return await ai.interactions.create({
+          ...(params as any),
+          model,
+        });
+      } catch (err) {
+        lastError = err;
+        if (!isTransientGeminiError(err) || i === candidates.length - 1) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
+    }
+    throw lastError;
+  };
+
   // Gemini DJ Transition & Track Notes
   app.post("/api/gemini/track-insights", async (req, res) => {
     try {
@@ -324,8 +375,7 @@ async function startServer() {
         .filter(Boolean)
         .join("\n");
 
-      const interaction = await ai.interactions.create({
-        model: "gemini-helium",
+      const interaction = await runInteractionWithFallback({
         input: prompt,
         system_instruction: "You are an experienced minimal and tech house DJ writing terse, practical booth notes. Stay grounded in the provided audio attributes.",
         store: false,
@@ -333,8 +383,10 @@ async function startServer() {
 
       res.json({ insights: interaction.output_text?.trim() || "Keep the low end tight on the swap and blend the hi-hat phrasing across 16 bars." });
     } catch (error: any) {
-      console.error("Gemini Track Insights Error:", error);
-      res.status(500).json({ error: error?.message || "Failed to generate DJ note." });
+      const msg = cleanGeminiErrorMessage(error, "Failed to generate DJ note.");
+      const status = isTransientGeminiError(error) ? 503 : 500;
+      console.error("Gemini Track Insights Error:", msg);
+      res.status(status).json({ error: msg });
     }
   });
 
@@ -349,8 +401,7 @@ async function startServer() {
         .map((t: any, i: number) => `${i + 1}. id="${t.id}" | "${t.title}" | ${t.duration} | ${t.bpm ?? "?"} BPM | ${t.genre} | ${t.description}`)
         .join("\n");
 
-      const interaction = await ai.interactions.create({
-        model: "gemini-helium",
+      const interaction = await runInteractionWithFallback({
         input: `Goal / energy curve: "${prompt || "Smooth club progression: minimal opening, hypnotic groove build, peak drive, and dub afterhours close."}"\n\nAvailable cuts:\n${trackListText}\n\nReturn JSON with the recommended running order using exact track IDs from the list, plus a short arc note explaining the energy flow.`,
         system_instruction: "You are a resident club DJ sequencing a vinyl and digital minimal/tech house set. Only use IDs present in the provided track list.",
         store: false,
@@ -386,8 +437,10 @@ async function startServer() {
       const parsed = JSON.parse(interaction.output_text?.trim() || "{}");
       res.json(parsed);
     } catch (error: any) {
-      console.error("Gemini Sequence Error:", error);
-      res.status(500).json({ error: error?.message || "Failed to sequence set." });
+      const msg = cleanGeminiErrorMessage(error, "Failed to sequence set.");
+      const status = isTransientGeminiError(error) ? 503 : 500;
+      console.error("Gemini Sequence Error:", msg);
+      res.status(status).json({ error: msg });
     }
   });
 
@@ -471,12 +524,39 @@ async function startServer() {
     if (job.status !== "ready" || !fs.existsSync(job.outPath)) {
       return res.status(409).json({ error: "Export is not ready yet." });
     }
+    const stat = fs.statSync(job.outPath);
+    const totalSize = stat.size;
     res.setHeader("Content-Type", "audio/mpeg");
     res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Accept-Ranges", "bytes");
     res.setHeader("Content-Disposition", `attachment; filename="${job.filename}"`);
-    if (job.sizeBytes) {
-      res.setHeader("Content-Length", String(job.sizeBytes));
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (!match) {
+        return res.status(416).setHeader("Content-Range", `bytes */${totalSize}`).end();
+      }
+      const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+      const end = match[2] ? Number.parseInt(match[2], 10) : totalSize - 1;
+      if (
+        !Number.isFinite(start) ||
+        !Number.isFinite(end) ||
+        start < 0 ||
+        start > end ||
+        start >= totalSize
+      ) {
+        return res.status(416).setHeader("Content-Range", `bytes */${totalSize}`).end();
+      }
+      const clampedEnd = Math.min(end, totalSize - 1);
+      res.status(206);
+      res.setHeader("Content-Range", `bytes ${start}-${clampedEnd}/${totalSize}`);
+      res.setHeader("Content-Length", String(clampedEnd - start + 1));
+      fs.createReadStream(job.outPath, { start, end: clampedEnd }).pipe(res);
+      return;
     }
+
+    res.setHeader("Content-Length", String(totalSize));
     fs.createReadStream(job.outPath).pipe(res);
   });
 

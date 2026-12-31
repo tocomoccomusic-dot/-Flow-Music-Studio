@@ -1,23 +1,36 @@
 import { useMemo, useRef, useState } from "react";
 import {
+  Activity,
   ArrowDown,
   ArrowUp,
   ChevronDown,
   Compass,
+  Copy,
   Download,
+  FolderPlus,
   GripVertical,
   ListOrdered,
+  Loader2,
+  Pencil,
   Play,
   Plus,
   Save,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import type { FlowPlaylist, FlowTrack, SequenceResult } from "../types";
+import type { BatchAnalyzeProgress } from "../utils/batchAnalyze";
 import { useI18n } from "../utils/i18n";
-import type { HotCue, SavedSet, TrackUserMeta } from "../utils/djStorage";
+import type {
+  HotCue,
+  SavedSet,
+  TrackMixPoints,
+  TrackUserMeta,
+  TransitionOverride,
+} from "../utils/djStorage";
 import { getNextTrackRecommendations } from "../utils/recommendations";
 import { sortTracksHarmonically } from "../utils/harmonicSort";
 import {
@@ -30,6 +43,7 @@ import {
 import { Artwork } from "./Artwork";
 import { HarmonicBadge } from "./HarmonicBadge";
 import { EnergyArcChart } from "./EnergyArcChart";
+import { SetTimelineChart } from "./SetTimelineChart";
 
 interface SetOrderViewProps {
   playlist: FlowPlaylist | null;
@@ -38,9 +52,16 @@ interface SetOrderViewProps {
   trackNotes: Record<string, string>;
   userMeta: Record<string, TrackUserMeta>;
   hotCuesMap: Record<string, HotCue[]>;
+  mixPointsMap?: Record<string, TrackMixPoints>;
+  transitionOverrides?: Record<string, TransitionOverride>;
   savedSets: SavedSet[];
   onSaveSet: (set: SavedSet) => void;
+  onUpdateSet?: (set: SavedSet) => void;
   onDeleteSet: (id: string) => void;
+  onCreateCrateFromSet?: (name: string, trackIds: string[]) => void;
+  batchAnalyzeProgress?: BatchAnalyzeProgress | null;
+  onBatchAnalyzeTracks?: (tracks: FlowTrack[]) => void;
+  onCancelBatchAnalyze?: () => void;
   onPlayTrack: (track: FlowTrack, queue: FlowTrack[]) => void;
   onSendToDeckB: (track: FlowTrack) => void;
   onOpenMp3Export: (playlist: FlowPlaylist, tracks: FlowTrack[]) => void;
@@ -157,9 +178,16 @@ export function SetOrderView({
   trackNotes,
   userMeta,
   hotCuesMap,
+  mixPointsMap,
+  transitionOverrides,
   savedSets,
   onSaveSet,
+  onUpdateSet,
   onDeleteSet,
+  onCreateCrateFromSet,
+  batchAnalyzeProgress,
+  onBatchAnalyzeTracks,
+  onCancelBatchAnalyze,
   onPlayTrack,
   onSendToDeckB,
   onOpenMp3Export,
@@ -175,6 +203,11 @@ export function SetOrderView({
   const [arcSummary, setArcSummary] = useState("");
   const [orderedIds, setOrderedIds] = useState<string[]>([]);
   const [transitionNotes, setTransitionNotes] = useState<Record<string, { phase: string; note: string }>>({});
+
+  // Saved sets organization state
+  const [setSearch, setSetSearch] = useState("");
+  const [editingSetId, setEditingSetId] = useState<string | null>(null);
+  const [editingSetName, setEditingSetName] = useState("");
 
   // Save set dialog
   const [showSaveBar, setShowSaveBar] = useState(false);
@@ -366,47 +399,177 @@ export function SetOrderView({
       </div>
 
       {/* Saved Sets Library Strip */}
-      {savedSets.length > 0 && (
-        <section className="space-y-2.5">
-          <div className="text-xs font-medium text-zinc-400">Saved Sets ({savedSets.length})</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {savedSets.map((s) => (
-              <div
-                key={s.id}
-                onClick={() => handleLoadSavedSet(s)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    handleLoadSavedSet(s);
-                  }
-                }}
-                className="flex items-center justify-between gap-3 p-3 rounded-lg border border-white/[0.08] bg-[#131317] hover:border-white/25 transition-colors cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-zinc-100 truncate">{s.name}</div>
-                  <div className="text-xs font-mono text-zinc-500 truncate">
-                    {s.orderedIds.length} tracks · {s.createdAt}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteSet(s.id);
-                    onNotice(`Deleted "${s.name}".`);
-                  }}
-                  aria-label={`Delete ${s.name}`}
-                  className="p-1.5 text-zinc-500 hover:text-rose-400 transition-colors shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+      {savedSets.length > 0 && (() => {
+        const q = setSearch.trim().toLowerCase();
+        const filteredSets = q
+          ? savedSets.filter(
+              (s) =>
+                s.name.toLowerCase().includes(q) ||
+                s.sourcePlaylistName.toLowerCase().includes(q)
+            )
+          : savedSets;
+        return (
+          <section className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-medium text-zinc-400">
+                {lang === "es"
+                  ? `Sets Guardados (${savedSets.length})`
+                  : `Saved Sets (${savedSets.length})`}
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+              {savedSets.length >= 3 && (
+                <div className="relative w-full sm:w-56">
+                  <Search className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={setSearch}
+                    onChange={(e) => setSetSearch(e.target.value)}
+                    placeholder={lang === "es" ? "Filtrar sets..." : "Filter saved sets..."}
+                    className="w-full rounded-md border border-white/10 bg-[#131317] pl-7 pr-2.5 py-1 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-400 focus:outline-none"
+                  />
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {filteredSets.map((s) => {
+                const totalSec = s.orderedIds.reduce(
+                  (acc, id) => acc + (trackById.get(id)?.durationSec ?? 0),
+                  0
+                );
+                const isEditing = editingSetId === s.id;
+                return (
+                  <div
+                    key={s.id}
+                    onClick={() => {
+                      if (!isEditing) handleLoadSavedSet(s);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (!isEditing && (e.key === "Enter" || e.key === " ")) {
+                        e.preventDefault();
+                        handleLoadSavedSet(s);
+                      }
+                    }}
+                    className="flex items-start justify-between gap-2 p-3 rounded-lg border border-white/[0.08] bg-[#131317] hover:border-white/25 transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      {isEditing ? (
+                        <form
+                          onClick={(e) => e.stopPropagation()}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const trimmed = editingSetName.trim();
+                            if (trimmed && onUpdateSet) {
+                              onUpdateSet({ ...s, name: trimmed });
+                              onNotice(`Renamed set to "${trimmed}".`);
+                            }
+                            setEditingSetId(null);
+                          }}
+                          className="flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingSetName}
+                            onChange={(e) => setEditingSetName(e.target.value)}
+                            className="w-full rounded border border-white/20 bg-[#0b0b0d] px-2 py-0.5 text-xs text-zinc-100 focus:outline-none focus:border-amber-400"
+                          />
+                          <button
+                            type="submit"
+                            className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-950 text-[10px] font-semibold"
+                          >
+                            OK
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSetId(null)}
+                            className="p-0.5 text-zinc-500 hover:text-zinc-200"
+                            aria-label="Cancel rename"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="text-sm font-medium text-zinc-100 truncate">{s.name}</div>
+                      )}
+                      <div className="text-[11px] font-mono text-zinc-500 truncate">
+                        {s.orderedIds.length} tracks
+                        {totalSec > 0 ? ` · ${formatCumulative(totalSec)}` : ""} · {s.createdAt}
+                      </div>
+                      {s.sourcePlaylistName && (
+                        <div className="text-[10px] text-zinc-600 truncate">
+                          {s.sourcePlaylistName}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {onUpdateSet && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingSetId(s.id);
+                            setEditingSetName(s.name);
+                          }}
+                          title={lang === "es" ? "Renombrar set" : "Rename set"}
+                          aria-label={`Rename ${s.name}`}
+                          className="p-1 text-zinc-500 hover:text-zinc-200 transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSaveSet({
+                            ...s,
+                            id: `set-${Date.now()}`,
+                            name: `${s.name} (Copy)`,
+                            createdAt: new Date().toISOString().slice(0, 10),
+                          });
+                          onNotice(`Duplicated "${s.name}".`);
+                        }}
+                        title={lang === "es" ? "Duplicar set" : "Duplicate set"}
+                        aria-label={`Duplicate ${s.name}`}
+                        className="p-1 text-zinc-500 hover:text-zinc-200 transition-colors"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                      {onCreateCrateFromSet && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCreateCrateFromSet(s.name, s.orderedIds);
+                          }}
+                          title={lang === "es" ? "Guardar como Crate" : "Save as Crate"}
+                          aria-label={`Save ${s.name} as crate`}
+                          className="p-1 text-zinc-500 hover:text-amber-300 transition-colors"
+                        >
+                          <FolderPlus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteSet(s.id);
+                          onNotice(`Deleted "${s.name}".`);
+                        }}
+                        aria-label={`Delete ${s.name}`}
+                        className="p-1 text-zinc-500 hover:text-rose-400 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Gemini Sequencing Form */}
       <form onSubmit={handleSequenceSet} className="rounded-xl border border-white/[0.08] bg-[#131317] p-5 space-y-4">
@@ -519,6 +682,27 @@ export function SetOrderView({
             }
           />
 
+          <SetTimelineChart
+            items={workingEntries.map((e) => ({ track: e.track, phase: e.meta?.phase }))}
+            mixPointsMap={mixPointsMap}
+            transitionOverrides={transitionOverrides}
+            activeTrackId={currentTrack?.id}
+            onSelectTrack={(t) => {
+              setAnchorTrackId(t.id);
+              onPlayTrack(
+                t,
+                workingEntries.map((x) => x.track)
+              );
+            }}
+            onEditTransition={(idx) =>
+              onOpenTransitionEditor(
+                playlist.name,
+                workingEntries.map((x) => x.track),
+                idx
+              )
+            }
+          />
+
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="max-w-2xl space-y-1">
               <h2 className="text-base font-semibold text-zinc-100">
@@ -528,6 +712,32 @@ export function SetOrderView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onBatchAnalyzeTracks && (() => {
+                const missing = workingEntries
+                  .map((x) => x.track)
+                  .filter((tr) => tr.audioUrl && (!tr.bpm || !tr.musicalKey));
+                if (missing.length === 0 && !batchAnalyzeProgress) return null;
+                return (
+                  <button
+                    type="button"
+                    disabled={Boolean(batchAnalyzeProgress)}
+                    onClick={() => onBatchAnalyzeTracks(missing)}
+                    className="px-3.5 py-2 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+                  >
+                    {batchAnalyzeProgress ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Activity className="w-3.5 h-3.5" />
+                    )}
+                    {batchAnalyzeProgress
+                      ? `${batchAnalyzeProgress.done}/${batchAnalyzeProgress.total}`
+                      : lang === "es"
+                        ? `Analizar (${missing.length})`
+                        : `Analyze (${missing.length})`}
+                  </button>
+                );
+              })()}
+
               <button
                 type="button"
                 disabled={workingEntries.length < 2}
@@ -570,6 +780,22 @@ export function SetOrderView({
                 <SlidersHorizontal className="w-3.5 h-3.5" />
                 {t("editTransitions")}
               </button>
+
+              {onCreateCrateFromSet && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCreateCrateFromSet(
+                      saveName.trim() || `${playlist.name} Set`,
+                      workingEntries.map((x) => x.track.id)
+                    )
+                  }
+                  className="px-3 py-2 rounded-lg border border-white/15 bg-[#131317] text-zinc-200 hover:bg-white/5 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  {lang === "es" ? "Al Crate" : "To Crate"}
+                </button>
+              )}
 
               <button
                 type="button"

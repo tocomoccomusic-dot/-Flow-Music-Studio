@@ -11,12 +11,24 @@ export interface Mp3ExportOptions {
   normalizeLufs: boolean;
   embedCover: boolean;
   alsoDownloadCue: boolean;
+  autoSaveToDrive: boolean;
+}
+
+const AUTO_SAVE_DRIVE_KEY = "flow_studio_mp3_autosave_drive_v1";
+
+function loadAutoSaveDriveDefault(): boolean {
+  try {
+    return localStorage.getItem(AUTO_SAVE_DRIVE_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 interface ExportStudioModalProps {
   playlist: FlowPlaylist;
   tracks: FlowTrack[];
   defaultCrossfadeSec?: number;
+  isDriveConnected?: boolean;
   onClose: () => void;
   onStartExport: (options: Mp3ExportOptions) => void;
 }
@@ -25,6 +37,7 @@ export function ExportStudioModal({
   playlist,
   tracks,
   defaultCrossfadeSec = 4,
+  isDriveConnected = false,
   onClose,
   onStartExport,
 }: ExportStudioModalProps) {
@@ -35,6 +48,16 @@ export function ExportStudioModal({
   const [normalizeLufs, setNormalizeLufs] = useState(true);
   const [embedCover, setEmbedCover] = useState(true);
   const [alsoDownloadCue, setAlsoDownloadCue] = useState(true);
+  const [autoSaveToDrive, setAutoSaveToDrive] = useState<boolean>(() => loadAutoSaveDriveDefault());
+
+  const handleToggleAutoSaveDrive = (checked: boolean) => {
+    setAutoSaveToDrive(checked);
+    try {
+      localStorage.setItem(AUTO_SAVE_DRIVE_KEY, checked ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const playableCount = tracks.filter((t) => Boolean(t.audioUrl)).length;
   const avgBpm = playlist.avgBpm || 126;
@@ -251,6 +274,25 @@ export function ExportStudioModal({
               </div>
             </div>
           </label>
+
+          <label className="flex items-start gap-3 cursor-pointer pt-2 border-t border-white/[0.06]">
+            <input
+              type="checkbox"
+              checked={autoSaveToDrive}
+              onChange={(e) => handleToggleAutoSaveDrive(e.target.checked)}
+              className="mt-0.5 accent-emerald-500"
+            />
+            <div>
+              <div className="text-xs font-medium text-zinc-200">
+                Auto-save finished MP3 to Google Drive
+              </div>
+              <div className="text-[11px] text-zinc-500">
+                {isDriveConnected
+                  ? "Uploads automatically to Flow Studio in your Google Drive when encoding completes."
+                  : "Sign in to Google Drive first to enable automatic cloud backups (setting remembered)."}
+              </div>
+            </div>
+          </label>
         </div>
 
         <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.08]">
@@ -273,6 +315,7 @@ export function ExportStudioModal({
                 normalizeLufs,
                 embedCover,
                 alsoDownloadCue,
+                autoSaveToDrive,
               })
             }
             className="px-5 py-2 rounded-lg bg-amber-500 text-zinc-950 text-xs font-semibold hover:bg-amber-400 transition-colors disabled:opacity-40 flex items-center gap-1.5"
